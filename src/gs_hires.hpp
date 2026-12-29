@@ -79,6 +79,52 @@ uint4 snapSample(device const Prim& p, constant HiResFrame& f, texture2d<uint, a
   return (a * (16 - k.x) * (16 - k.y) + b * k.x * (16 - k.y) + c * (16 - k.x) * k.y + d * k.x * k.y) >> 8;
 }
 
+// Triangles with a palette texture: HiRes::add packs 1 | T8 << 1 | wms << 2 | wmt << 4, or 0 for everything else.
+constant uint indexedMode [[function_constant(4)]];
+constant bool indexed8 = (indexedMode >> 1 & 1) != 0;
+constant uint wrapU = indexedMode >> 2 & 3, wrapV = indexedMode >> 4 & 3;
+template <class T> T wrapped(uint mode, T at, int size, int lo, int hi) {
+  return mode == 0 ? at & (size - 1) : mode == 1 ? clamp(at, T(0), T(size - 1)) : mode == 2 ? clamp(at, T(lo), T(hi)) : (at & lo) | hi;
+}
+// `address` for 8 and 4 bits, split into what comes from x and what comes from y. Bits 1 and 2 of y also flip one bit of the x part.
+template <class T> T indexedColumn(T x) {
+  return indexed8 ? (x & 1) << 2 | (x & 6) << 3 | (x & 8) >> 2 | (x & 16) << 4 | (x & 32) << 5 | (x & ~63u) << 6
+                  : (x & 1) << 3 | (x & 6) << 4 | (x & 24) >> 2 | (x & 32) << 5 | (x & 64) << 6 | (x & ~127u) << 7;
+}
+template <class T> T indexedLine(T y, uint bp, uint bw) {
+  return indexed8 ? bp * 256 + (y >> 6) * ((bw >> 1) * 8192) + ((y & 1) << 3 | (y & 2) >> 1 | (y & 12) << 4 | (y & 16) << 5 | (y & 32) << 6)
+                  : bp * 512 + (y >> 7) * ((bw >> 1) * 16384) + ((y & 1) << 4 | (y & 2) >> 1 | (y & 12) << 5 | (y & 16) << 5 | (y & 32) << 6 | (y & 64) << 7);
+}
+template <class T> T indexedFlip(T y) { return indexed8 ? (y << 4 ^ y << 3) & 32 : (y << 5 ^ y << 4) & 64; }
+// sampleAt for those triangles, with the same integer weights. Their sum is 256, so 16 bits hold every total.
+uint4 sampleIndexed(device const Prim& p, Mem m, uint level, float2 uv, bool linear) {
+  uv /= float(1 << level);
+  const int2 size = max(int2(1), int2(1 << p.tw, 1 << p.th) >> int(level));
+  const uint down = wrapU == 2 ? level : 0, across = wrapV == 2 ? level : 0;
+  const int2 lo = int2(p.minu >> down, p.minv >> across), hi = int2(p.maxu >> down, p.maxv >> across);
+  const uint bp = p.tbp[level], bw = p.tbw[level];
+  device const uint* pal = m.pal + p.clut;
+  auto read = [&](uint a) {
+    if (indexed8) { a &= 0x3FFFFF; return ushort4(as_type<uchar4>(pal[m.indices.read(uint2(a & 2047, a >> 11)).r])); }
+    a &= 0x7FFFFF; return ushort4(as_type<uchar4>(pal[uint(m.b[a >> 1]) >> ((a & 1) * 4) & 15]));
+  };
+  if (!linear) {
+    const int2 i = int2(floor(uv));
+    const uint x = uint(wrapped(wrapU, i.x, size.x, lo.x, hi.x)), y = uint(wrapped(wrapV, i.y, size.y, lo.y, hi.y));
+    return uint4(read((indexedColumn(x) ^ indexedFlip(y)) + indexedLine(y, bp, bw)));
+  }
+  const int2 f = int2(floor(uv * 16)) - 8, i = f >> 4;
+  const ushort2 k = ushort2(f & 15), n = 16 - k;
+  const uint2 x = indexedColumn(uint2(wrapped(wrapU, int2(i.x, i.x + 1), size.x, lo.x, hi.x)));
+  const uint2 y = uint2(wrapped(wrapV, int2(i.y, i.y + 1), size.y, lo.y, hi.y)), line = indexedLine(y, bp, bw), flip = indexedFlip(y);
+  const uint2 a = (x ^ flip.x) + line.x, b = (x ^ flip.y) + line.y;
+  return uint4(((read(a.x) * n.x + read(a.y) * k.x) * n.y +(read(b.x) * n.x + read(b.y) * k.x) * k.y) >> 8);
+}
+uint4 sampleTexture(device const Prim& p, Mem m, uint level, float2 uv, bool linear) {
+  if (indexedMode) return sampleIndexed(p, m, level, uv, linear);
+  return sampleAt(p, m, level, uv, linear);
+}
+
 // The steps of `pixel`, in the same order, with the two attachments in place of GS memory. A 16-bit frame is held expanded to 32
 // bits but keeps only the values 16 bits can hold.
 fragment HiResTarget hiresFragment(HiResVertex in [[stage_in]], uint oldC [[color(0), raster_order_group(0)]], uint oldZ [[color(1), raster_order_group(0)]],
@@ -165,15 +211,15 @@ fragment HiResTarget hiresFragment(HiResVertex in [[stage_in]], uint oldC [[colo
         const uint4 g = decoded.gather(repeating, float2((at & 255) + 1) / 256, p.clut);
         auto tap = [](uint v) { return ushort4(as_type<uchar4>(v)); };
         t = uint4(((tap(g.w) * n.x + tap(g.z) * k.x) * n.y + (tap(g.x) * n.x + tap(g.y) * k.x) * k.y) >> 8);
-      } else if (oneFilter) t = sampleAt(p, m, 0, uv, linearFilter);
-      else if (lod <= 0) t = sampleAt(p, m, 0, uv, p.mag);
-      else if (!mips) t = sampleAt(p, m, 0, uv, minLinear);
+      } else if (oneFilter) t = sampleTexture(p, m, 0, uv, linearFilter);
+      else if (lod <= 0) t = sampleTexture(p, m, 0, uv, p.mag);
+      else if (!mips) t = sampleTexture(p, m, 0, uv, minLinear);
       else {
         const bool lin = p.min >= 4; const float level = min(lod, float(p.mxl));
         if (p.min & 1) {
           const uint l = uint(floor(level));
-          t = uint4(mix(float4(sampleAt(p, m, l, uv, lin)), float4(sampleAt(p, m, min(l + 1, p.mxl), uv, lin)), fract(level)));
-        } else t = sampleAt(p, m, uint(level + 0.5f), uv, lin);
+          t = uint4(mix(float4(sampleTexture(p, m, l, uv, lin)), float4(sampleTexture(p, m, min(l + 1, p.mxl), uv, lin)), fract(level)));
+        } else t = sampleTexture(p, m, uint(level + 0.5f), uv, lin);
       }
     }
     const uint4 c = color;
@@ -340,7 +386,8 @@ class HiRes {
         limit(p.wms, p.tw, q.minu, q.maxu); limit(p.wmt, p.th, q.minv, q.maxv);
       }
     }
-    const u64 kind = u64(path) << 32 | state(p) | (p.type == 2 ? between_ : 0);
+    const u64 indexed = path == 2 && p.type == 2 ? 1 | u32(p.tpsm == gs::T8) << 1 | (p.wms & 3) << 2 | (p.wmt & 3) << 4 : 0;
+    const u64 kind = indexed << 40 | u64(path) << 32 | state(p) | (p.type == 2 ? between_ : 0);
     const MTLScissorRect clip{NSUInteger(cx0), NSUInteger(cy0), NSUInteger(cx1 - cx0), NSUInteger(cy1 - cy0)};
     if (runs_.empty() || runs_.back().kind != kind || runs_.back().source != source || std::memcmp(&runs_.back().clip, &clip, sizeof clip)) runs_.push_back({kind, clip, nIndex_, 0, source});
     u32* index = static_cast<u32*>(s.index.contents) + nIndex_;
@@ -387,7 +434,7 @@ class HiRes {
     u64 kind = ~0ull;
     for (const Run& r : runs_) {
       if (r.kind != kind) [e setRenderPipelineState:pipeline(kind = r.kind)];
-      if (r.kind >> 32 == Snapshot) [e setFragmentTexture:r.source atIndex:1];
+      if (pathOf(r.kind) == Snapshot) [e setFragmentTexture:r.source atIndex:1];
       [e setScissorRect:r.clip];
       [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:r.count indexType:MTLIndexTypeUInt32 indexBuffer:s.index indexBufferOffset:r.first * 4];
     }
@@ -472,14 +519,16 @@ class HiRes {
   std::vector<Run> runs_;
   u32 at_ = 0, nPrim_ = 0, nIndex_ = 0;
 
+  static u32 pathOf(u64 kind) { return u32(kind >> 32) & 255; }
   // Made when a state first occurs, which takes milliseconds.
   id<MTLRenderPipelineState> pipeline(u64 kind) {
     auto& p = draw_[kind];
     if (p) return p;
-    const bool snap = kind >> 32 == Snapshot, count = false; const u32 path = snap ? 0 : u32(kind >> 32), state = u32(kind);
+    const bool snap = pathOf(kind) == Snapshot, count = false; const u32 path = snap ? 0 : pathOf(kind), state = u32(kind), indexed = u32(kind >> 40);
     MTLFunctionConstantValues* c = [MTLFunctionConstantValues new]; NSError* err = nil;
     [c setConstantValue:&count type:MTLDataTypeBool atIndex:0]; [c setConstantValue:&path type:MTLDataTypeUInt atIndex:1];
     [c setConstantValue:&snap type:MTLDataTypeBool atIndex:2]; [c setConstantValue:&state type:MTLDataTypeUInt atIndex:3];
+    [c setConstantValue:&indexed type:MTLDataTypeUInt atIndex:4];
     MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = [lib_ newFunctionWithName:@"hiresVertex"]; d.fragmentFunction = [lib_ newFunctionWithName:@"hiresFragment" constantValues:c error:&err];
     need(d.fragmentFunction, err, "high-resolution fragment function");

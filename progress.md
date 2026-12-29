@@ -38,3 +38,13 @@ The final frame and GS memory matched the reference. A temporary comparison foun
 4. Trace the camera and culling together. VU1 program 0x2700 at quadword 0x07c is a candidate, not a confirmed camera. Preserve vertical framing, HUD proportions and movie aspect. Test fixed cameras for missing geometry.
 5. Profile native geometry processing and remaining CPU translation costs after the GPU changes. Replace individual hot operations only with measured wins.
 6. Validate true widescreen in live gameplay, menus, cutscenes and effects-heavy fights. Rendering a recorded 4:3 frame into a wider target measures pixel cost only.
+
+## Indexed shader specialization
+
+The general path now specializes by index width and wrap mode, shares row and column calculations between taps, and uses 16-bit integer weights. Before the decoded cache was added, this took 13.26–13.29 ms versus 14.22 ms for the original. A temporary address check found no mismatches in 151 million cases. The replay covered T4 and T8 repeat and T8 region clamp. Other modes still need scene coverage.
+
+The combined build took 12.20 ms in two runs. Completion intervals reached 16.50–16.57 ms at p95 and 16.75–16.82 ms at worst. Both runs matched the final image and GS memory. The two optimizations overlap. There was no measurable extra win over the cache alone on this fight. Specialization still applies to triangles outside the cache.
+
+A 4-bit texture view, skipping equal palette indices, merging filter branches with 16-bit coordinates and a palette texture view gave no clear gain. Grouping all taps into one load cost about 0.25 ms more. These changes were removed.
+
+The first 3024 × 1899 benchmark request produced a 2532 × 1899 picture because of the 4:3 size constraint. Its 12.23 ms result is excluded from widescreen measurements.
