@@ -773,6 +773,7 @@ class Renderer {
   }
   void changed(const Pages& pages, const Surface* a = nullptr, const Surface* b = nullptr) {
     for (Surface& s : surfaces_) if (&s != a && &s != b) { s.older |= s.pages & pages; }
+    if (hr_) hr_->changed(pages);
   }
   bool wants(const Prim& p) const {
     return hr_ && p.type >= 1 && p.type <= 3 && p.fbw == kWide && (p.fpsm == gs::C32 || p.fpsm == gs::C24) && p.zpsm == gs::Z24 && p.fbp != p.zbp && p.y1 < int(kRows) * 32 && p.x1 < int(kWide) * 64;
@@ -964,7 +965,7 @@ class Renderer {
     Pool& p = pool_[at_];
     wait(p);
     p.cb = [queue_ commandBuffer]; open_ = true;
-    if (hr_) hr_->begin(at_);
+    if (hr_) hr_->begin(at_, static_cast<const u32*>(p.palettes.contents));
     nPrim_ = nPalette_ = nTile_ = nList_ = nUpload_ = first_ = nFineTile_ = 0; paletteKey_ = ~0ull;
   }
   void compute() { if (!enc_) enc_ = [pool_[at_].cb computeCommandEncoder]; }  // serial: dispatches take effect in order

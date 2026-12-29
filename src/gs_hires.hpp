@@ -23,13 +23,14 @@ struct HiResMap { uint fbp; uint fbw; uint fpsm; uint zbp; uint zpsm; uint x0; u
 )
 
 static NSString* const kHiResShader = @R"(
-// Decode once for large blended primitives sharing an indexed texture within this pass.
-kernel void decodeIndexed(constant Prim& p [[buffer(0)]], device const uchar* bytes [[buffer(1)]],
-                          device const uint* pal [[buffer(2)]], device uint* dst [[buffer(3)]], uint2 g [[thread_position_in_grid]]) {
-  uint a = address(p.tpsm, p.tbp[0], p.tbw[0], g.x, g.y);
-  uint i = p.tpsm == 19 ? uint(bytes[a]) : (uint(bytes[a >> 1]) >> ((a & 1) * 4)) & 15;
-  dst[g.y * 256 + g.x] = pal[p.clut + i];
+// An indexed texture in its final colours. Smaller ones fill the slice by repetition, so one repeating sampler suits every size.
+kernel void decodeIndexed(constant Prim& p [[buffer(0)]], device const uchar* bytes [[buffer(1)]], device const uint* pal [[buffer(2)]],
+                          constant uint& slice [[buffer(3)]], texture2d_array<uint, access::write> dst [[texture(0)]], uint2 g [[thread_position_in_grid]]) {
+  const uint a = address(p.tpsm, p.tbp[0], p.tbw[0], g.x & ((1u << p.tw) - 1), g.y & ((1u << p.th) - 1));
+  const uint i = p.tpsm == 19 ? uint(bytes[a]) : (uint(bytes[a >> 1]) >> ((a & 1) * 4)) & 15;
+  dst.write(uint4(pal[p.clut + i]), g, slice);
 }
+constant bool predecoded = path == 7;
 constant bool fromTarget [[function_constant(2)]];
 // State the pipeline is made for; HiRes::state packs it.
 constant uint state [[function_constant(3)]];
@@ -83,7 +84,8 @@ uint4 snapSample(device const Prim& p, constant HiResFrame& f, texture2d<uint, a
 fragment HiResTarget hiresFragment(HiResVertex in [[stage_in]], uint oldC [[color(0), raster_order_group(0)]], uint oldZ [[color(1), raster_order_group(0)]],
                                    device const Prim* prims [[buffer(0)]], device uint* w [[buffer(1)]], device ushort* h [[buffer(2)]], device uchar* b [[buffer(3)]],
                                    device const uint* pal [[buffer(5)]], constant HiResFrame& f [[buffer(6)]], device const HiResSetup* setups [[buffer(7)]],
-                                   texture2d<uint, access::read> indices [[texture(0)]], texture2d<uint, access::read> snap [[texture(1), function_constant(fromTarget)]]) {
+                                   texture2d<uint, access::read> indices [[texture(0)]], texture2d<uint, access::read> snap [[texture(1), function_constant(fromTarget)]],
+                                   texture2d_array<uint> decoded [[texture(2), function_constant(predecoded)]]) {
   device const Prim& p = prims[in.prim];
   device const HiResSetup& s = setups[in.prim];
   const HiResTarget keep = {oldC, oldZ};
@@ -155,13 +157,14 @@ fragment HiResTarget hiresFragment(HiResVertex in [[stage_in]], uint oldC [[colo
       const bool2 same = sprite ? onNative : bool2(all(onNative));
       uv = floor(clamp(uv, -65536.0f, 65536.0f) * 16 + select(float2(1.0f / 256), float2(1.0f / 32), same)) / 16;
       if (path == 7) {
-        const int2 f = int2(uv * 16) - 8;
-        const int2 lo = int2(p.minu, p.minv), hi = int2(p.maxu, p.maxv);
-        const uint2 a = uint2(clamp(f >> 4, lo, hi)), b1 = uint2(clamp((f >> 4) + 1, lo, hi));
-        const ushort2 k = ushort2(f & 15), n = 16 - k;
-        auto tap = [&](uint x, uint y) { return ushort4(as_type<uchar4>(pal[p.clut + y * 256 + x])); };
-        t = uint4(((tap(a.x, a.y) * n.x + tap(b1.x, a.y) * k.x) * n.y +
-                   (tap(a.x, b1.y) * n.x + tap(b1.x, b1.y) * k.x) * k.y) >> 8);
+        // Outside the limits both neighbours are the border texel, which is the same as giving it the whole weight.
+        const int2 f = int2(uv * 16) - 8, lo = int2(p.minu, p.minv), hi = int2(p.maxu, p.maxv), i = f >> 4, at = clamp(i, lo, hi);
+        const ushort2 k = select(ushort2(f & 15), ushort2(0), i < lo || i >= hi), n = 16 - k;
+        // The corner the four texels share is exact in this coordinate.
+        constexpr sampler repeating(coord::normalized, s_address::repeat, t_address::repeat, filter::nearest);
+        const uint4 g = decoded.gather(repeating, float2((at & 255) + 1) / 256, p.clut);
+        auto tap = [](uint v) { return ushort4(as_type<uchar4>(v)); };
+        t = uint4(((tap(g.w) * n.x + tap(g.z) * k.x) * n.y + (tap(g.x) * n.x + tap(g.y) * k.x) * k.y) >> 8);
       } else if (oneFilter) t = sampleAt(p, m, 0, uv, linearFilter);
       else if (lod <= 0) t = sampleAt(p, m, 0, uv, p.mag);
       else if (!mips) t = sampleAt(p, m, 0, uv, minLinear);
@@ -260,7 +263,9 @@ class HiRes {
     seedColor_ = render(@"hiresCover", cover, true, false); seedDepth_ = render(@"hiresCover", cover, false, true);
     fetch_ = render(@"hiresCover", cover, true, true, false);
     decode_ = [dev_ newComputePipelineStateWithFunction:[lib newFunctionWithName:@"decodeIndexed"] error:&err]; need(decode_, err, "palette decoder");
-    colors_ = [dev_ newBufferWithLength:capacity * 256 * 256 * 4 options:MTLResourceStorageModePrivate]; need(colors_, nil, "decoded colors");
+    MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint width:256 height:256 mipmapped:NO];
+    t.textureType = MTLTextureType2DArray; t.arrayLength = kPlanes; t.storageMode = MTLStorageModePrivate; t.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    colors_ = [dev_ newTextureWithDescriptor:t]; need(colors_, nil, "decoded colors");
     show_ = [dev_ newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hiresShow"] error:&err]; need(show_, err, "display pipeline");
     for (Slot& s : slot_) {
       auto buffer = [&](size_t n) { id<MTLBuffer> b = [dev_ newBufferWithLength:n options:MTLResourceStorageModeShared]; need(b, nil, "buffer"); return b; };
@@ -283,7 +288,8 @@ class HiRes {
   bool empty() const { return runs_.empty(); }
 
   // Starts writing into one of the buffer sets. The GPU must have finished the command buffer that used this set before.
-  void begin(u32 slot) { at_ = slot % kSlots; nPrim_ = nIndex_ = 0; runs_.clear(); }
+  // `palettes` is what Prim::clut will index, filled in before each `add`.
+  void begin(u32 slot, const u32* palettes) { at_ = slot % kSlots; nPrim_ = nIndex_ = 0; runs_.clear(); palettes_ = palettes; lastClut_ = ~0u; }
 
   static u64 state(const Prim& p) {
     const bool filter = p.min == 1 || p.min >= 4, mips = p.min >= 2 && p.mxl, ztest = p.test >> 16 & 1, narrow = (p.fpsm & 7) == 2, opaque = (p.fpsm & 15) == 1;
@@ -322,17 +328,16 @@ class HiRes {
     else { o.box[0] = x0; o.box[1] = x1; o.box[2] = y0; o.box[3] = y1; }
     static_cast<Prim*>(s.prims.contents)[nPrim_] = p;
     u32 path = snapshot ? Snapshot : !p.tme ? 1 : p.tpsm == gs::T8 || p.tpsm == gs::T4 ? 2 : p.tpsm == gs::C32 ? 4 : p.tpsm == gs::C16 ? 5 : 0;
-    if (path == 2 && p.type == 2 && p.mag && p.min == 1 && !p.mxl && p.wms == 2 && p.wmt == 2 &&
-        p.minu <= p.maxu && p.minv <= p.maxv && p.maxu < 256 && p.maxv < 256 && (x1 - x0) * (y1 - y0) >= 65536) {
-      size_t j = 0;
-      for (; j < planes_.size(); j++) {
-        const Prim& q = planes_[j];
-        if (q.tbp[0] == p.tbp[0] && q.tbw[0] == p.tbw[0] && q.tpsm == p.tpsm && q.clut == p.clut) break;
-      }
-      if (j < capacity) {
-        if (j == planes_.size()) planes_.push_back(p);
-        static_cast<Prim*>(s.prims.contents)[nPrim_].clut = u32(j) * 65536;
-        path = 7;
+    // Repeating, clamped or region-clamped textures of up to 256 texels a side whose filter is linear at every level of detail.
+    auto fits = [](u32 mode, u32 log, u32 low, u32 high) { return mode == 2 ? low <= high && high < 256 : mode < 2 && log <= 8; };
+    if (path == 2 && p.type == 2 && p.mag && p.min == 1 && !p.mxl && fits(p.wms, p.tw, p.minu, p.maxu) && fits(p.wmt, p.th, p.minv, p.maxv)) {
+      const int j = plane(p);
+      if (j >= 0) {
+        Prim& q = static_cast<Prim*>(s.prims.contents)[nPrim_];
+        q.clut = u32(j); path = 7;
+        // The shader clamps to these limits only; out of reach, they leave the repeating to the sampler.
+        auto limit = [](u32 mode, u32 log, u32& low, u32& high) { if (!mode) { low = 1u << 31; high = ~low; } else if (mode == 1) { low = 0; high = (1u << log) - 1; } };
+        limit(p.wms, p.tw, q.minu, q.maxu); limit(p.wmt, p.th, q.minv, q.maxv);
       }
     }
     const u64 kind = u64(path) << 32 | state(p) | (p.type == 2 ? between_ : 0);
@@ -351,17 +356,17 @@ class HiRes {
   // `shiftU` and `shiftV` are texels taken off the coordinates of unfiltered snapshot reads: 0.5 where a game addresses texel centres.
   void encode(id<MTLCommandBuffer> cb, id<MTLBuffer> vram, id<MTLTexture> indices, id<MTLBuffer> palettes, float shiftU = 0, float shiftV = 0, const Stale* stale = nullptr) {
     if (runs_.empty()) return;
-    if (!planes_.empty()) {
+    if (!decodes_.empty()) {
       id<MTLComputeCommandEncoder> decode = [cb computeCommandEncoder];
-      [decode setComputePipelineState:decode_]; [decode setBuffer:vram offset:0 atIndex:1]; [decode setBuffer:palettes offset:0 atIndex:2];
-      for (size_t j = 0; j < planes_.size(); ++j) {
-        [decode setBytes:&planes_[j] length:sizeof(Prim) atIndex:0];
-        [decode setBuffer:colors_ offset:j * 256 * 256 * 4 atIndex:3];
+      [decode setComputePipelineState:decode_]; [decode setBuffer:vram offset:0 atIndex:1]; [decode setBuffer:palettes offset:0 atIndex:2]; [decode setTexture:colors_ atIndex:0];
+      for (const Decode& d : decodes_) {
+        [decode setBytes:&d.prim length:sizeof(Prim) atIndex:0]; [decode setBytes:&d.plane length:4 atIndex:3];
         [decode dispatchThreads:MTLSizeMake(256, 256, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
       }
       [decode endEncoding];
-      planes_.clear();
+      decodes_.clear();
     }
+    pass_++;
     HiResFrame f = f_; f.shiftU = shiftU; f.shiftV = shiftV;
     id<MTLRenderCommandEncoder> e = pass(cb, MTLLoadActionLoad);
     const Slot& s = slot_[at_];
@@ -378,13 +383,10 @@ class HiRes {
     [e setFragmentBuffer:s.prims offset:0 atIndex:0];
     for (NSUInteger i = 1; i <= 3; i++) [e setFragmentBuffer:vram offset:0 atIndex:i];
     [e setFragmentBuffer:palettes offset:0 atIndex:5]; [e setFragmentBytes:&f length:sizeof f atIndex:6]; [e setFragmentBuffer:s.setups offset:0 atIndex:7];
-    [e setFragmentTexture:indices atIndex:0];
+    [e setFragmentTexture:indices atIndex:0]; [e setFragmentTexture:colors_ atIndex:2];
     u64 kind = ~0ull;
     for (const Run& r : runs_) {
-      if (r.kind != kind) {
-        if (r.kind >> 32 == 7 || kind >> 32 == 7) [e setFragmentBuffer:(r.kind >> 32 == 7 ? colors_ : palettes) offset:0 atIndex:5];
-        [e setRenderPipelineState:pipeline(kind = r.kind)];
-      }
+      if (r.kind != kind) [e setRenderPipelineState:pipeline(kind = r.kind)];
       if (r.kind >> 32 == Snapshot) [e setFragmentTexture:r.source atIndex:1];
       [e setScissorRect:r.clip];
       [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:r.count indexType:MTLIndexTypeUInt32 indexBuffer:s.index indexBufferOffset:r.first * 4];
@@ -410,11 +412,51 @@ class HiRes {
     [e endEncoding];
   }
 
+  // GS memory changed in these pages. Decodes a collected pass still waits for are made regardless.
+  void changed(const std::bitset<512>& pages) { for (Plane& q : planes_) if (q.live && (q.pages & pages).any()) q.live = false; }
+
  private:
-  static constexpr size_t capacity = 8;
-  std::vector<Prim> planes_;
+  // Decoded textures, kept until their memory changes or the least recently used one makes room.
+  static constexpr size_t kPlanes = 64;
+  struct Plane { u64 key = 0, pass = 0; bool live = false; std::bitset<512> pages; u32 colors[256]; };
+  struct Decode { Prim prim; u32 plane; };
+  std::vector<Plane> planes_ = std::vector<Plane>(kPlanes);
+  std::vector<Decode> decodes_;
+  const u32* palettes_ = nullptr;
+  u64 pass_ = 1, lastKey_ = 0;
+  u32 lastClut_ = ~0u; size_t last_ = 0;
+  // Slice with the texture of `p`, or -1 when it has to be read the general way. Decodes at first use whatever the primitive's size:
+  // waiting for enough pixels to pay for it splits the draws between two pipelines, which costs more.
+  int plane(const Prim& p) {
+    const u32 tw = p.wms == 2 ? 8 : p.tw, th = p.wmt == 2 ? 8 : p.th;
+    const u64 key = p.tbp[0] | u64(p.tbw[0]) << 14 | u64(p.tpsm) << 20 | u64(tw) << 26 | u64(th) << 30;
+    if (!planes_[last_].live || key != lastKey_ || p.clut != lastClut_) {
+      const u32* colors = palettes_ + p.clut; const size_t bytes = (p.tpsm == gs::T8 ? 256 : 16) * 4;
+      size_t at = kPlanes, old = kPlanes;
+      for (size_t j = 0; j < kPlanes; j++) {
+        const Plane& q = planes_[j];
+        if (q.live && q.key == key && !std::memcmp(q.colors, colors, bytes)) { at = j; break; }
+        if (q.pass != pass_ && (old == kPlanes || (q.live ? q.pass : 0) < (planes_[old].live ? planes_[old].pass : 0))) old = j;
+      }
+      if (at == kPlanes) {
+        if (old == kPlanes) return -1;  // every slice belongs to this pass
+        Plane& q = planes_[at = old];
+        q.key = key; q.live = true; q.pages.reset();
+        decodes_.push_back({p, u32(at)}); decodes_.back().prim.tw = tw; decodes_.back().prim.th = th;
+        std::memcpy(q.colors, colors, bytes);
+        const u32 ys = p.tpsm == gs::T8 ? 6 : 7;
+        for (u32 y = 0; y <= ((1u << th) - 1) >> ys; y++) for (u32 x = 0; x <= ((1u << tw) - 1) >> 7; x++) {
+          const u32 i = (p.tbp[0] >> 5) + y * (p.tbw[0] >> 1) + x;
+          q.pages.set(i & 511); if (p.tbp[0] & 31) q.pages.set((i + 1) & 511);
+        }
+      }
+      last_ = at; lastKey_ = key; lastClut_ = p.clut;
+    }
+    planes_[last_].pass = pass_;
+    return int(last_);
+  }
   id<MTLComputePipelineState> decode_;
-  id<MTLBuffer> colors_;
+  id<MTLTexture> colors_;
   static constexpr u32 Snapshot = 6;
   struct Slot { id<MTLBuffer> prims, setups, index; };
   struct Run { u64 kind; MTLScissorRect clip; u32 first, count; id<MTLTexture> source; };
