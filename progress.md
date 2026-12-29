@@ -109,3 +109,15 @@ Reject matrix candidates containing subnormal or nonfinite elements before modif
 The overlay rule in `e343b01` centered the cutscene bars inside the old 4:3 frame. Each bar consists of eight columns of plain black triangles, each 64 game pixels wide. Keep these untextured black strips full width when they meet the upper or lower edge. Textured HUD and subtitle draws still use the centered area.
 
 On the 3024 × 1900 capture, both 246-pixel margins of the bars went from 0% to 100% black. Scene pixels between the bars matched exactly. Replaying the earlier four dialogue fields in wide mode also filled the side gaps while the center 2520 columns including subtitles matched byte for byte. Both runs preserved GS memory. The dialogue recording used the original camera and checks overlay placement only. Other menus with similarly shaped black panels still need inspection.
+
+## Live confirmation of the striped picture
+
+Capture 225848 came from the process launched at 22:45:12, before the packet and framing fixes were installed. The first masked field logged 403 SCANMSK writes and 25,420 writes to undefined registers. The final mask was 2. Two draw intervals reached 352 and 583 ms. The captured replay showed colored stripes. Clearing just SCANMSK in a temporary copy restored the readable pause menu. This confirms the immediate cause of the stripes. The altered replay had a GS memory mismatch, so clearing the mask alone is not a repair. The capture begins after the triggering VU1 upload and cannot independently prove its origin.
+
+## Mission 3 dialogue and audio starvation
+
+The first live capture covered 1,500 updates over roughly 50 seconds with hundreds of audio gaps. The CPU sample found the game handing off work to a full queue in 254 of 419 samples and the renderer waiting for the GPU in 341. A concurrent offscreen benchmark competed with play and was stopped. A later shot had 1,452 wide updates at 19.98 ms on average with no new audio gaps. The scenes differ, so these are not controlled comparisons.
+
+A four-field dialogue replay traced the main overhead to repeated uploads of subtitle letters to one texture address. The 64 target self-reads cost about 0.5 ms. Small, freshly uploaded 4-bit sprite textures now get separate copies in the command buffer pool so successive letters can share a batch. This uses up to 3 MiB of extra shared buffer storage. Batches fell from 164 to 41. Alternating trials measured median GPU time of 16.75 to 10.13 ms in Balanced and 16.75 to 9.77 ms in Fast Metal.
+
+The merged build passed Metal self-checks. The last picture matched byte for byte against the respective pre-batching reference in Balanced, Fast Metal and wide replays of dialogue, and in the second widescreen shot. Each comparison preserved original GS memory. These short replays verify graphics only. Live audio during dialogue and other small 4-bit sprites still need broader coverage.

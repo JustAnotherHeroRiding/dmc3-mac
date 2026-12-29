@@ -66,7 +66,7 @@ uint address(uint psm, uint bp, uint bw, uint x, uint y) {
     case 20: {
       uint base = bp + ((y >> 7) * (bw >> 1) + (x >> 7)) * 32 + block16(x >> 5 & 3, y >> 4 & 7);
       uint c = y >> 2 & 3, r = y & 3, s = x ^ ((r >> 1 ^ (c & 1)) << 2);
-      return (base * 512 + c * 128 + (r & 1) * 16 + (r >> 1) + (x & 1) * 8 + (s >> 1 & 3) * 32 + (x >> 3 & 1) * 2 + (x >> 4 & 1) * 4) & 0x7FFFFF;
+      return (base * 512 + c * 128 + (r & 1) * 16 + (r >> 1) + (x & 1) * 8 + (s >> 1 & 3) * 32 + (x >> 3 & 1) * 2 + (x >> 4 & 1) * 4) & (bp >> 14 ? 0xFFFFFF : 0x7FFFFF);  // copies of glyphs lie beyond local memory
     }
   }
   uint b = block32(x >> 3 & 7, y >> 3 & 3) ^ (psm >= 48 ? 24 : 0);
@@ -679,6 +679,7 @@ class Renderer {
   using Pages = std::bitset<512>;  // of 8 KB
   static constexpr u32 kPrims = 16384, kPalettes = 2048, kList = 1u << 19, kSide = 128;  // tiles of 16 pixels cover 2048
   static constexpr u32 kPage = 8192, kUploads = 2048;
+  static constexpr u32 kGlyph = 512, kGlyphs = 2048;  // bytes of a copy, copies for each pool
   int samplesX_ = 5, samplesY_ = 8;  // samples per pixel at high resolution: 2560 by 2048 for a field of 512 by 256
   // The buffers behind one command buffer, and the memory pages its work reads and writes.
   struct Pool { id<MTLBuffer> prims, palettes, tiles, list, uploads, fineTiles; id<MTLCommandBuffer> cb; Pages reads, writes; };
@@ -700,7 +701,8 @@ class Renderer {
   std::vector<Held> held_;
   Pages heldUsed_, heldWritten_;
   Pool pool_[3];
-  u32 at_ = 0, nPrim_ = 0, nPalette_ = 0, nTile_ = 0, nList_ = 0, nUpload_ = 0;
+  u32 at_ = 0, nPrim_ = 0, nPalette_ = 0, nTile_ = 0, nList_ = 0, nUpload_ = 0, nGlyph_ = 0;
+  bool glyphs_ = false;  // the batch being collected reads copies of glyphs
   // The batch being collected: its first primitive, target, touched pages and how many list entries it needs.
   u32 first_ = 0, need_ = 0;
   u64 target_[2]{};
@@ -966,7 +968,7 @@ class Renderer {
     wait(p);
     p.cb = [queue_ commandBuffer]; open_ = true;
     if (hr_) hr_->begin(at_, static_cast<const u32*>(p.palettes.contents));
-    nPrim_ = nPalette_ = nTile_ = nList_ = nUpload_ = first_ = nFineTile_ = 0; paletteKey_ = ~0ull;
+    nPrim_ = nPalette_ = nTile_ = nList_ = nUpload_ = nGlyph_ = first_ = nFineTile_ = 0; paletteKey_ = ~0ull;
   }
   void compute() { if (!enc_) enc_ = [pool_[at_].cb computeCommandEncoder]; }  // serial: dispatches take effect in order
   void rest() { [enc_ endEncoding]; enc_ = nil; }
@@ -1200,7 +1202,7 @@ class Renderer {
     first_ = nPrim_; need_ = 0;
     const Pages feedback = feedbackQueued_ ? textures_ : Pages{}; feedbackQueued_ = false;
     heldUsed_ |= used_; heldWritten_ |= written_;
-    boxes_.clear(); textures_.reset(); written_.reset(); used_.reset();
+    boxes_.clear(); textures_.reset(); written_.reset(); used_.reset(); glyphs_ = false;
     // Keep the original draw order. A batch specializes only when every draw qualifies.
     auto pass = (paths_ & Solid) ? solid_ : (paths_ & Indexed) ? indexed_ :
                 (paths_ & RgbaSprites) ? rgbaSprites_ : (paths_ & Rgb16Sprites) ? rgb16Sprites_ : (paths_ & Sprites) ? sprites_ : raster_;
@@ -1391,6 +1393,20 @@ class Renderer {
     // Copies of what was drawn are not depth-tested against anything, and read a surface.
     return whole && p.tme && !p.abe && p.fbp != worldFrame_ && p.fbp != worldDepth_ && (p.test >> 16 & 7) == 7 && !find(p.tbp[0] / 32, false);
   }
+  // The game writes the letters of its subtitles one after another to the same place and draws each at once. A copy of its own for every
+  // letter lets one batch draw them all, where the upload of the next would otherwise end it. Up to 32 by 32 texels of 4 bits are two
+  // blocks in a row. Only for what was just uploaded, so that the mirror has it.
+  bool glyph(const Prim& p, const Pages& writes) const {
+    if (!p.tme || p.type != 3 || p.tpsm != gs::T4 || p.tw > 5 || p.th > 5 || p.wms > 1 || p.wmt > 1 || (p.min >= 2 && p.mxl)) return false;
+    Pages at; at.set(p.tbp[0] >> 5); at.set(((p.tbp[0] + 1) & 0x3FFF) >> 5);
+    return (at & dirty_).any() && (at & ~fresh_).none() && (at & (finePages_ | writes)).none();
+  }
+  u32 copyGlyph(u32 bp) {
+    uint8_t now[kGlyph], *to = static_cast<uint8_t*>(vram_.contents) + gs::kVram + size_t(at_ * kGlyphs) * kGlyph;
+    for (u32 i = 0; i < 2; i++) std::memcpy(now + i * 256, &mirror_[((bp + i) & 0x3FFF) * 256], 256);
+    if (!nGlyph_ || std::memcmp(to + (nGlyph_ - 1) * kGlyph, now, kGlyph)) std::memcpy(to + nGlyph_++ * kGlyph, now, kGlyph);
+    return 0x4000 + (at_ * kGlyphs + nGlyph_ - 1) * 2;
+  }
   // `area` is what the primitive may touch, `seen` whether it covers any pixel, `fine` whether it covers samples.
   void add(Prim& p, u32 c, const Area& area, bool seen = true, bool fine = false) {
     const Box b = seen ? Box{u8(p.x0 >> 4), u8(p.y0 >> 4), u8(p.x1 >> 4), u8(p.y1 >> 4)} : Box{1, 1, 0, 0};
@@ -1400,24 +1416,29 @@ class Renderer {
     addPages(frame, p.fpsm, p.fbp, p.fbw, u32(area.x0), u32(area.y0), u32(area.x1), u32(area.y1));
     const bool usesDepth = p.test >> 16 & 1 && ((p.test >> 17 & 3) >= 2 || !p.zmsk);
     if (usesDepth) addPages(depth, p.zpsm, p.zbp, p.fbw, u32(area.x0), u32(area.y0), u32(area.x1), u32(area.y1));
-    const Pages writes = p.zmsk ? frame : frame | depth, uses = p.tme ? frame | depth | texPages_ : frame | depth;
+    const Pages writes = p.zmsk ? frame : frame | depth;
+    const bool copied = glyph(p, writes);
+    const Pages texels = p.tme && !copied ? texPages_ : Pages{}, uses = frame | depth | texels;
     if ((uses & dirty_).any()) settle();
     const bool high = wants(p) && !(usesDepth && (frame & depth).any());
     const bool keep = hr_ && flat(p);
-    if (open_ && ((hr_ && hr_->room() < 2) || nPrim_ == kPrims || nPalette_ == kPalettes || nList_ + need_ + entries > kList || nTile_ + need_ + entries > kList ||
+    // The menu samples an earlier image while replacing part of its alpha. Neighbouring tiles must see the same input.
+    const bool feedback = p.fbp == p.tbp[0] && (texels & writes).any();
+    if (open_ && ((hr_ && hr_->room() < 2) || nPrim_ == kPrims || (copied && nGlyph_ == kGlyphs) || nPalette_ == kPalettes || nList_ + need_ + entries > kList || nTile_ + need_ + entries > kList ||
                  (fine && nFineTile_ + kSide * kSide > kList))) commit();
     open();
     const u64 target[2] = {p.fbp | u64(p.fbw) << 16 | u64(p.fpsm) << 24, p.zbp | u64(p.zpsm) << 24};
-    if (nPrim_ != first_ && (high != batchHr_ || target[0] != target_[0] || target[1] != target_[1] || (writes & textures_).any() || (p.tme && (texPages_ & written_).any()) || (frame & depth).any() ||
+    if (nPrim_ != first_ && (high != batchHr_ || target[0] != target_[0] || target[1] != target_[1] || (writes & textures_).any() || (texels & written_).any() || (frame & depth).any() ||
+                             (feedback && glyphs_) || (copied && feedbackQueued_) ||  // the image read then holds local memory only
                              (high && ((frame & depthWritten_) | (depth & colorWritten_)).any()))) endBatch();
-    // The menu samples an earlier image while replacing part of its alpha. Neighbouring tiles must see the same input.
-    if (p.tme && p.fbp == p.tbp[0] && (texPages_ & writes).any()) feedbackQueued_ = true;
+    if (feedback) feedbackQueued_ = true;
+    if (copied) { p.tbp[0] = copyGlyph(p.tbp[0]); glyphs_ = true; }
     target_[0] = target[0]; target_[1] = target[1];
     if (fine_) {
       sharp_ = p.fbw > 4;
-      p.reread = p.tme && (texPages_ & ((finePages_ & ~uploaded(p.tpsm)) | writes)).any();
+      p.reread = p.tme && (texels & ((finePages_ & ~uploaded(p.tpsm)) | writes)).any();
       p.inside = fine && p.tme && inside(p);
-      if (p.reread && (texPages_ & writes).any()) rereads++;
+      if (p.reread && (texels & writes).any()) rereads++;
       fineBoxes_.push_back(fb);
       const u32 ink = p.fpsm == gs::C32 || p.fpsm == gs::C24 ? ~p.fbmsk & (p.fpsm == gs::C24 ? 0xFFFFFF : ~0u) : ~0u;
       inked_ |= (ink & 0xFFFFFF ? 1 : 0) | (ink & 0x0F000000 ? 2 : 0) | (ink & 0xF0000000 ? 4 : 0);
@@ -1429,7 +1450,7 @@ class Renderer {
     if (seen) paths_ = narrow(paths_, p);
     boxes_.push_back(b); need_ += entries;
     written_ |= writes; used_ |= uses; pool.writes |= writes; pool.reads |= uses; fresh_ &= ~writes;
-    if (p.tme) textures_ |= texPages_;
+    textures_ |= texels;
     if (high) {
       colorWritten_ |= frame; if (!p.zmsk) depthWritten_ |= depth;
       if (!batchHr_) { batchHr_ = true; color_ = surface(p.fbp / 32, false); depth_ = surface(p.zbp / 32, true); }
@@ -1545,7 +1566,7 @@ class Renderer {
     addresses_ = pipeline(lib, @"addresses"); display_ = pipeline(lib, @"display"); weave_ = pipeline(lib, @"weave"); paste_ = pipeline(lib, @"paste");
     queue_ = [dev_ newCommandQueue];
     auto buffer = [&](size_t n) { id<MTLBuffer> b = [dev_ newBufferWithLength:n options:MTLResourceStorageModeShared]; need(b, nil, "buffer"); return b; };
-    vram_ = buffer(gs::kVram); drawn_ = buffer(4);
+    vram_ = buffer(gs::kVram + 3 * kGlyphs * kGlyph); drawn_ = buffer(4);
     // View the same 4 MiB as unsigned bytes. PS2 addressing, palette lookup and
     // filtering stay in the shader, so uploads and render-to-texture need no cache copies.
     auto indexDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint width:2048 height:2048 mipmapped:NO];
