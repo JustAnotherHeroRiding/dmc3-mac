@@ -1383,7 +1383,11 @@ class Renderer {
     if (whole && !p.tme && !p.zmsk && p.fbp != p.zbp && p.fbp != worldDepth_ && p.fbw == kWide && !overlay_) { worldFrame_ = p.fbp; worldDepth_ = p.zbp; }  // clears both
     if (whole && !p.tme && !p.abe && !p.zmsk && (p.test >> 16 & 7) == 3 && p.fbp == worldDepth_) overlay_ = true;
     else if (p.fbp != worldFrame_ && p.fbp != worldDepth_) overlay_ = false;
-    if (overlay_) return p.fbp == worldFrame_ && (p.tme || !tall);
+    // The black bars of a cutscene are such strips too, but only along the upper and the lower edge.
+    const bool column = *xa >= 0 && *xa % 1024 == 0 && *xb - *xa == 1024 && *xb <= int(kWide) * 1024;
+    const bool black = !p.tme && std::all_of(p.c, p.c + n, [](u32 c) { return !(c & 0xFFFFFF); });
+    const bool bar = column && black && (*ya <= 0 || *yb >= 223 * 16);
+    if (overlay_) return p.fbp == worldFrame_ && (p.tme || !(tall || bar));
     // Copies of what was drawn are not depth-tested against anything, and read a surface.
     return whole && p.tme && !p.abe && p.fbp != worldFrame_ && p.fbp != worldDepth_ && (p.test >> 16 & 7) == 7 && !find(p.tbp[0] / 32, false);
   }

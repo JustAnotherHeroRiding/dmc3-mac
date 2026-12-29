@@ -103,3 +103,9 @@ An offline check fed ten updates from the wide combat recording through the app 
 The matrix recognition introduced by `afffea3` accepted a window one quadword out of alignment at updates 22,664 and 22,666. Its final column included a GIF packet header. Horizontal scaling changed 0x8001 (one loop with the end bit set) to 0x6b2d (27,437 loops with no end bit). This explains how geometry values reached unrelated graphics registers. The bad packets were also present with Metal drawing disabled.
 
 Reject matrix candidates containing subnormal or nonfinite elements before modifying either matrix. On the same sequence to update 22,700 the guard rejected two matches. The fixed wide run and unchanged-camera control each had zero overlong packets and a maximum of 181 quadwords. No scanline register writes occurred in the fixed run. A subsequent full Metal verification was stopped to avoid competing with live play. The fix is verified at packet generation. The exact user image and audio failure remain unconfirmed. The local input sequence is in `build/mission1-profile/incident-route`.
+
+## Mission 3 cutscene framing
+
+The overlay rule in `e343b01` centered the cutscene bars inside the old 4:3 frame. Each bar consists of eight columns of plain black triangles, each 64 game pixels wide. Keep these untextured black strips full width when they meet the upper or lower edge. Textured HUD and subtitle draws still use the centered area.
+
+On the 3024 × 1900 capture, both 246-pixel margins of the bars went from 0% to 100% black. Scene pixels between the bars matched exactly. Replaying the earlier four dialogue fields in wide mode also filled the side gaps while the center 2520 columns including subtitles matched byte for byte. Both runs preserved GS memory. The dialogue recording used the original camera and checks overlay placement only. Other menus with similarly shaped black panels still need inspection.
