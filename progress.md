@@ -83,3 +83,17 @@ The game clears depth between world effects and overlays in all 3,500 drawing fi
 The silent scene measured 11.98–12.07 ms GPU before and 12.07–12.09 ms after. This change preserves proportions. Three offline replays of the final camera recording averaged 12.04 ms GPU each, with 12.67–12.74 ms p95 and 16.69 ms worst across 300 completion intervals. GS memory matched in every comparison. The 4:3 control averaged 12.06 ms and its last image matched the reference byte for byte. The wide combat image shows an unstretched lock-on ring and centered HUD with scenery on both sides.
 
 The route switched to wide after field 2090. Verify earlier title screens and movie borders separately. Side areas beside centered imagery may retain previous content. A different depth-clear sequence may leave overlays stretched. Check moving lock-on targets and CPU-positioned effects in other rooms.
+
+## Mission 1 stripes and audio interruption
+
+The affected app still ran game code, sound emulation and rendering during a three-second sample. The renderer waited for work in 263 of 349 samples. This excludes a continuing deadlock during that sample. It does not explain the earlier interruption.
+
+A silent original-resolution route reached 21,140 updates without skipped parity, sound-clock drift or stream starvation. The first 12,440-update wide route had no unexpected scanline mask writes or overlong VU1 packets. Neither exercised real audio output. Two tentative fixes for self-sampling and interlace history were withheld because neither explained persistence across a mission restart.
+
+The extended wide route produced malformed commands at field 22,664. Two packets were overlong, one reaching 82,312 quadwords. All 81 stray scanline mask writes left the active bits clear. Deliberately setting SCANMSK to 2 later froze even rows while odd rows changed. That is a symptom reproduction only. The incident and its audio trigger remain unconfirmed.
+
+### Capture an incident
+
+Use Window → Capture Incident (⌘⇧D) before changing modes or quitting. Wait for the window title to show the result. Each capture stays local in `build/incidents` or `~/Library/Logs/DMC3`. It contains pictures before and after readback, a four-field graphics replay, register and audio counters, and up to 30 seconds of timing history. There is no recording of audio samples or saves. Readback may briefly stall or refresh surfaces. If no field arrives for ten seconds only counters are available.
+
+An offline check fed ten updates from the wide combat recording through the app capture code. Both PNGs, diagnostics, history and the replay were written. The four captured fields replayed with identical final graphics memory in both modes. The interactive shortcut and live audio path remain to be checked.

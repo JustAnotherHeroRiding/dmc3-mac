@@ -86,6 +86,74 @@ static NSRect unobstructed(NSScreen* s) {
   return NSMakeRect(NSMinX(f) + e.left, NSMinY(f) + e.bottom, NSWidth(f) - e.left - e.right, NSHeight(f) - e.top - e.bottom);
 }
 
+// Incident capture (Window > Capture Incident): what gs_metal needs to redraw the next fields, the picture shown, and counters.
+// One line of the history that is always kept, a few numbers per field.
+struct FieldNote { u64 field, game, words, prims, batches, waits, mask, made, gaps, silent, dropped, size; double at, idle, draw; u32 parity; bool shown; };
+struct Photo { std::string name; id<MTLBuffer> pixels; u32 w, h; };
+struct Incident {
+  static constexpr u32 kFields = 4;
+  NSString* folder; std::vector<u64> stream; std::vector<Photo> photos; std::string text, history, problem; u32 left = kFields;
+};
+template <class... A> static void addLine(std::string& to, const char* f, A... a) { char b[600]; std::snprintf(b, sizeof b, f, a...); to += b; to += '\n'; }
+
+// The commands around the first write that changed SCANMSK, which carries the reason if a packet was misread. Images are only counted.
+static std::string maskContext(const std::vector<u64>& v, u64 before) {
+  std::vector<size_t> at; size_t hit = ~size_t(0); u64 unknown = 0, writes = 0;
+  auto known = [](u64 n) {
+    return n <= 0x0A || n == 0x0C || n == 0x0D || n == 0x0F || (n >= 0x14 && n <= 0x1C) || n == 0x22 || (n >= 0x34 && n <= 0x37) || n == 0x3B || n == 0x3D || n == 0x3F ||
+           (n >= 0x40 && n <= 0x54) || (n >= 0x60 && n <= 0x62) || n == 0x7F;
+  };
+  for (size_t i = 0; i + 1 < v.size(); i += v[i] == gs::kImage ? 2 + v[i + 1] * 2 : 2) {
+    if (v[i] == 0x22) { writes++; if (hit == ~size_t(0) && v[i + 1] != before) hit = at.size(); }
+    unknown += v[i] < 128 && !known(v[i]);
+    at.push_back(i);
+  }
+  std::string o;
+  addLine(o, "  commands in the field %llu, SCANMSK writes %llu, writes to registers that do not exist %llu", u64(at.size()), writes, unknown);
+  if (hit == ~size_t(0)) return o;
+  for (size_t j = hit > 48 ? hit - 48 : 0; j < std::min(at.size(), hit + 25); j++)
+    addLine(o, v[at[j]] == gs::kImage ? "  %c %7llu image %03llx quadwords %llu" : "  %c %7llu register %03llx = %016llx", j == hit ? '>' : ' ', u64(j), v[at[j]], v[at[j] + 1]);
+  return o;
+}
+static std::string writeFile(NSString* folder, NSString* name, NSData* data) {
+  NSError* e = nil;
+  if (data && [data writeToFile:[folder stringByAppendingPathComponent:name] options:NSDataWritingAtomic error:&e]) return "";
+  return std::string(name.UTF8String) + ": " + (e ? e.localizedDescription.UTF8String : "no data") + "; ";
+}
+static std::string writeText(NSString* folder, NSString* name, const std::string& s) { return writeFile(folder, name, [NSData dataWithBytes:s.data() length:s.size()]); }
+// Away from the game's threads. Returns what went wrong, or an empty string.
+static std::string saveIncident(const Incident& c) {
+  @autoreleasepool {
+    std::string bad = c.problem;
+    if (!c.stream.empty()) bad += writeFile(c.folder, @"fields.bin", [NSData dataWithBytesNoCopy:const_cast<u64*>(c.stream.data()) length:c.stream.size() * 8 freeWhenDone:NO]);
+    for (const Photo& p : c.photos) {
+      unsigned char* planes[1] = {static_cast<unsigned char*>(p.pixels.contents)};
+      NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:planes pixelsWide:p.w pixelsHigh:p.h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+                                                                  colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:NSInteger(p.w) * 4 bitsPerPixel:32];
+      bad += writeFile(c.folder, @(p.name.c_str()), [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]);
+    }
+    bad += writeText(c.folder, @"history.csv", c.history);
+    bad += writeText(c.folder, @"diagnostics.txt", c.text + "problems: " + (bad.empty() ? "none" : bad) + "\n");
+    return bad;
+  }
+}
+// A new folder in the project's build folder, or in the user's logs when the game data lies elsewhere.
+static NSString* incidentFolder(u32 serial, NSError** e) {
+  NSFileManager* fm = NSFileManager.defaultManager;
+  NSString* project = [NSURL fileURLWithPath:@(gOptions.data.c_str())].URLByStandardizingPath.path.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+  NSString* build = [project stringByAppendingPathComponent:@"build"]; BOOL isFolder = NO;
+  NSMutableArray<NSString*>* parents = [NSMutableArray new];
+  if ([fm fileExistsAtPath:build isDirectory:&isFolder] && isFolder) [parents addObject:[build stringByAppendingPathComponent:@"incidents"]];
+  [parents addObject:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/DMC3"]];
+  NSDateFormatter* f = [NSDateFormatter new]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; f.dateFormat = @"yyyyMMdd-HHmmss";
+  NSString* name = [NSString stringWithFormat:@"%@-%d-%u", [f stringFromDate:NSDate.date], NSProcessInfo.processInfo.processIdentifier, serial];
+  for (NSString* parent in parents) {
+    NSString* path = [parent stringByAppendingPathComponent:name];
+    if ([fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:e] && [fm createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:e]) return path;
+  }
+  return nil;
+}
+
 // Keyboard state as pad buttons, plus four bits for each stick (up, down, left, right).
 static std::atomic<u32> gKeys{0};
 static u32 keyBits(unsigned short code) {
@@ -163,9 +231,18 @@ static NSString* const kControls = @"Controller (by position)\n"
   std::vector<double> level_;
   std::vector<std::array<u64, 3>> work_;  // primitives, batches and waits so far
   bool visible_, onScreen_;
+  // Incident capture. Main thread: the request. Whoever clears `captureWanted_` serves it and may read the folder.
+  NSMenuItem* captureItem_; NSString* captureFolder_; bool captureBusy_; u32 captureSerial_;
+  std::atomic<bool> captureWanted_;
+  dispatch_group_t captureGroup_;  // files still being written
+  // Renderer thread only.
+  std::shared_ptr<Incident> incident_;
+  std::array<FieldNote, 1500> history_; u64 notes_;  // the last 30 seconds
+  u64 mask_, missed_; std::string maskLog_, firstMask_; u32 maskChanges_; Clock::time_point drawnAt_;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification*)n {
+  captureGroup_ = dispatch_group_create();
   [self menu];
   window_ = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 720)
                                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
@@ -232,6 +309,9 @@ fragment float4 show(Corner c [[stage_in]], texture2d<float> t [[texture(0)]]) {
   }
   [view addItem:NSMenuItem.separatorItem];
   [view addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"].keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+  [view addItem:NSMenuItem.separatorItem];
+  captureItem_ = [view addItemWithTitle:@"Capture Incident" action:@selector(captureIncident:) keyEquivalent:@"d"];
+  captureItem_.target = self; captureItem_.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
   [help addItemWithTitle:@"Controls" action:@selector(controls:) keyEquivalent:@"/"];
   for (NSMenu* m in @[ app, view, help ]) { NSMenuItem* i = [NSMenuItem new]; i.submenu = m; [bar addItem:i]; }
   NSApp.mainMenu = bar;
@@ -326,27 +406,146 @@ fragment float4 show(Corner c [[stage_in]], texture2d<float> t [[texture(0)]]) {
     try {
       std::vector<u64> v; u64 size = 0;
       while (self->fields_.pop(v)) @autoreleasepool {
-        const auto t = Clock::now();
+        [self beginIncident:size];
+        const auto t = Clock::now(); u32 parity = 0; bool shown = false;
         if (const u64 want = self->drawSize_; want != size) { size = want; self->renderer_->resolution(size != 0, u32(size >> 32) & 0xFFFFFF, u32(size), size >> 56 == 1, size >> 56 >= 3, size >> 56 == 4); }
         self->renderer_->records(v.data(), v.size(), [&](u64 mark) {
           __block int slot = -1;
           const u64 drawn = size;
-          self->renderer_->present(mark & 1, ^(u32 w, u32 h) {
+          parity = mark & 1;
+          shown = self->renderer_->present(mark & 1, ^(u32 w, u32 h) {
             // Menus and films may still come at the original resolution, whatever the preset; those stay 4:3.
             const bool wide = drawn == (4ull << 56 | u64(w) << 32 | h);
             id<MTLTexture> o = nil; slot = self->pictures_.claim(self->renderer_->device(), w, h, wide, o);
             return o;
           }, ^{ self->pictures_.publish(slot); });
         });
+        [self noteField:v parity:parity shown:shown size:size from:t];
         if (gOptions.smoke) {
           self->render_.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t).count());
           const u64* n = self->renderer_->prims;
           self->work_.push_back({n[0] + n[1] + n[2] + n[3], self->renderer_->batches, self->renderer_->waits});
         }
       }
+      [self finishIncident];
       self->renderer_->flush();
-    } catch (const std::exception& e) { self->fields_.close(); [self fail:@(e.what())]; }
+    } catch (const std::exception& e) { self->fields_.close(); [self finishIncident]; [self fail:@(e.what())]; }
   }];
+}
+
+// Incident capture -------------------------------------------------------------------------------------------------------
+- (void)captureIncident:(id)sender {
+  if (captureBusy_ || !running_) { NSBeep(); return; }
+  NSError* e = nil; NSString* folder = incidentFolder(++captureSerial_, &e);
+  if (!folder) { window_.title = [NSString stringWithFormat:@"DMC3 - capture failed: %@", e.localizedDescription ?: @"no folder"]; NSBeep(); return; }
+  captureFolder_ = folder; captureBusy_ = true; window_.title = @"DMC3 - capturing..."; captureItem_.title = @"Capturing Incident...";
+  captureWanted_ = true;
+  const u32 serial = captureSerial_;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    if (!self->captureBusy_ || self->captureSerial_ != serial) return;
+    if (self->captureWanted_.exchange(false)) {  // the renderer never came back for a field: only the counters can be read
+      const std::string bad = "the renderer took no field for 10 seconds; ";
+      [self captured:folder problem:bad + writeText(folder, @"diagnostics.txt", [self counters] + "problems: " + bad + "\n")];
+    } else self->window_.title = @"DMC3 - capture is waiting for more fields or for the disk";
+  });
+}
+- (void)captured:(NSString*)folder problem:(const std::string&)problem {
+  captureBusy_ = false;
+  window_.title = [NSString stringWithFormat:problem.empty() ? @"DMC3 - captured: %@" : @"DMC3 - capture INCOMPLETE: %@", folder];
+  captureItem_.title = @"Capture Incident"; captureItem_.toolTip = folder;
+  NSLog(@"DMC3 incident in %@ (%s)", folder, problem.empty() ? "complete" : problem.c_str());
+}
+// Any thread: atomic values only.
+- (std::string)counters {
+  std::string o; const auto& h = audio_.heard; const auto& f = audio_.fed; const u64 size = drawSize_;
+  addLine(o, "game fields %llu, camera scale %.6f", u64(game_.fields), double(float(game_.wideScale)));
+  addLine(o, "preset wanted: mode %llu (0 original, 1 balanced, 2 native, 3 fast Metal, 4 widescreen), %llu x %llu", size >> 56, size >> 32 & 0xFFFFFF, size & 0xFFFFFFFF);
+  addLine(o, "audio given: %llu frames, %llu not silent, %llu dropped", u64(f.frames), u64(f.loud), u64(f.dropped));
+  addLine(o, "audio taken: %llu calls, %llu frames, %llu not silent, %llu filled, %llu gaps, largest piece %llu, slowest call %llu ticks", u64(h.calls), u64(h.frames), u64(h.loud), u64(h.silent), u64(h.gaps), u64(h.slice), u64(h.slowest));
+  return o;
+}
+// The rest runs on the renderer thread. A capture that fails is reported and never stops the game.
+- (void)photograph:(const char*)name into:(Incident&)c {
+  id<MTLTexture> t = nil; bool wide = false;
+  const int slot = pictures_.take(t, wide);
+  if (slot < 0) { c.problem += "no picture has been shown yet; "; return; }
+  const u32 w = u32(t.width), h = u32(t.height);
+  id<MTLBuffer> b = [renderer_->device() newBufferWithLength:size_t(w) * h * 4 options:MTLResourceStorageModeShared];
+  bool ok = false;
+  if (b) {
+    id<MTLCommandBuffer> cb = [renderer_->queue() commandBuffer];
+    id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+    [e copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:size_t(w) * 4 destinationBytesPerImage:size_t(w) * h * 4];
+    [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+    ok = cb.status == MTLCommandBufferStatusCompleted;
+  }
+  pictures_.release(slot);
+  if (!ok) { c.problem += std::string(name) + ": the picture could not be copied; "; return; }
+  addLine(c.text, "%s: %u x %u, shown %s", name, w, h, wide ? "in its own shape" : "as 4:3");
+  c.photos.push_back({name, b, w, h});
+}
+- (void)beginIncident:(u64)size {
+  if (incident_ || !captureWanted_ || !captureWanted_.exchange(false)) return;
+  auto c = std::make_shared<Incident>(); c->folder = captureFolder_; incident_ = c;
+  try {
+    Renderer& g = *renderer_; std::string& o = c->text;
+    o = [self counters];
+    addLine(o, "preset drawn: mode %llu, %llu x %llu; device %s", size >> 56, size >> 32 & 0xFFFFFF, size & 0xFFFFFFFF, g.name());
+    addLine(o, "renderer: %llu fields, %llu points, %llu lines, %llu triangles, %llu sprites, %llu batches, %llu high-resolution, %llu page uploads, %llu waits, %llu fields without a picture", g.fields, g.prims[0], g.prims[1],
+            g.prims[2], g.prims[3], g.batches, g.fineBatches, g.pastes, g.waits, missed_);
+    for (auto& [what, n] : g.undefined) addLine(o, "undefined %s format %u: %llu primitives", what.first.c_str(), what.second, n);
+    addLine(o, "SCANMSK now %llu (2 and 3 leave out every other line), changes %u", g.r[0x22] & 3, maskChanges_);
+    o += maskLog_ + firstMask_;
+    for (u32 i = 0; i < 128; i++) if (g.r[i]) addLine(o, "GS register %02x = %016llx", i, g.r[i]);
+    for (u32 i = 0; i < 16; i++) if (g.display[i]) addLine(o, "display register %x = %016llx", i, g.display[i]);
+    // The picture first: reading local memory makes the high-resolution surfaces start again from it.
+    [self photograph:"shown-before.png" into:*c];
+    const uint8_t* memory = g.memory();
+    c->stream.resize(1 + gs::kVram / 8); c->stream[0] = gs::kMagic; std::memcpy(&c->stream[1], memory, gs::kVram);
+    c->stream.insert(c->stream.end(), g.r, g.r + 128);
+    for (u64 i = 0; i < 16; i++) { c->stream.push_back(gs::kDisplay + i); c->stream.push_back(g.display[i]); }
+  } catch (const std::exception& e) { c->stream.clear(); c->problem += std::string("snapshot: ") + e.what() + "; "; }
+}
+- (void)noteField:(const std::vector<u64>&)v parity:(u32)parity shown:(bool)shown size:(u64)size from:(Clock::time_point)from {
+  auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+  const Renderer& g = *renderer_; const auto now = Clock::now(); const u64 mask = g.r[0x22];
+  missed_ += !shown;
+  history_[notes_ % history_.size()] = {g.fields, u64(game_.fields), u64(v.size()), g.prims[0] + g.prims[1] + g.prims[2] + g.prims[3], g.batches, g.waits, mask, pictures_.count(), u64(audio_.heard.gaps),
+                                      u64(audio_.heard.silent), u64(audio_.fed.dropped), size, ms(now.time_since_epoch()), notes_ ? ms(from - drawnAt_) : 0, ms(now - from), parity, shown};
+  notes_++; drawnAt_ = now;
+  try {
+    if (mask != mask_) {
+      if (maskChanges_++ < 64) addLine(maskLog_, "SCANMSK %llx -> %llx in renderer field %llu, camera scale %.6f, mode %llu", mask_, mask, g.fields, double(float(game_.wideScale)), size >> 56);
+      if ((mask & 2) && firstMask_.empty()) {
+        firstMask_ = "first field that ended with lines left out:\n" + maskContext(v, mask_);
+        NSLog(@"DMC3: SCANMSK became %llx in field %llu; use Window > Capture Incident", mask, g.fields);
+      }
+      mask_ = mask;
+    }
+    if (incident_ && !incident_->stream.empty()) incident_->stream.insert(incident_->stream.end(), v.begin(), v.end());
+  } catch (const std::exception& e) { mask_ = mask; if (incident_) { incident_->stream.clear(); incident_->problem += std::string("fields: ") + e.what() + "; "; } }
+  if (incident_ && !--incident_->left) [self finishIncident];
+}
+- (void)finishIncident {
+  const std::shared_ptr<Incident> c = std::move(incident_); incident_ = nullptr;
+  if (!c) return;
+  try {
+    if (c->left) addLine(c->problem, "the game ended %u fields too early; ", c->left);
+    else [self photograph:"shown-after.png" into:*c];
+    addLine(c->text, "fields.bin holds local memory, registers and %u fields", Incident::kFields - c->left);
+    c->text += "after those fields:\n" + [self counters] + maskLog_;
+    c->history = "time_ms,renderer_field,game_field,parity,scanmsk,mode,width,height,words,primitives,batches,waits,pictures,shown,idle_ms,draw_ms,audio_gaps,audio_filled,audio_dropped\n";
+    for (u64 i = notes_ - std::min<u64>(notes_, history_.size()); i < notes_; i++) {
+      const FieldNote& n = history_[i % history_.size()];
+      addLine(c->history, "%.3f,%llu,%llu,%u,%llx,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%d,%.3f,%.3f,%llu,%llu,%llu", n.at, n.field, n.game, n.parity, n.mask, n.size >> 56, n.size >> 32 & 0xFFFFFF, n.size & 0xFFFFFFFF, n.words, n.prims,
+              n.batches, n.waits, n.made, int(n.shown), n.idle, n.draw, n.gaps, n.silent, n.dropped);
+    }
+  } catch (const std::exception& e) { c->problem += std::string("report: ") + e.what() + "; "; }
+  dispatch_group_async(captureGroup_, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    std::string bad;
+    try { bad = saveIncident(*c); } catch (const std::exception& e) { bad = e.what(); }
+    dispatch_async(dispatch_get_main_queue(), ^{ [self captured:c->folder problem:bad]; });
+  });
 }
 
 // Window -----------------------------------------------------------------------------------------------------------------
@@ -398,6 +597,7 @@ fragment float4 show(Corner c [[stage_in]], texture2d<float> t [[texture(0)]]) {
   if (running_) running_--;
   if (running_) return;
   audio_.stop();
+  if (captureGroup_) dispatch_group_wait(captureGroup_, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));  // an incident still being written
   if (gOptions.smoke) exit([self report] ? 0 : 1);  // all threads have ended; terminating the application would always report success
   if (error_ && !quitting_) {
     NSAlert* a = [NSAlert new]; a.alertStyle = NSAlertStyleCritical; a.messageText = @"DMC3 cannot continue"; a.informativeText = error_;
