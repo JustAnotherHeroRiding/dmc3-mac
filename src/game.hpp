@@ -21,6 +21,7 @@ struct Game {
   std::array<u64, 3> spent() const;               // on the game's thread: nanoseconds so far in the image unit, disc requests and sound
   bool paced = true;                              // 50 fields per second at most
   std::atomic<bool> stop{false};
+  std::atomic<float> wideScale{1.0f};             // horizontal scale for a camera that fills a wider picture: 4/3 over its aspect, 1 for 4:3
   std::atomic<u64> fields{0};
 
   // Runs until `stop` is set. Returns an empty string then, or what went wrong. Needs a stack of some megabytes.

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -377,6 +378,54 @@ struct Vu1 {
     if (dbf) { tops = base; dbf = 0; } else { tops = base + offset; dbf = 1; }
     tops &= 0x3FF;
   }
+  float wide = 1;  // horizontal scale of the 3D camera, 1 for the original picture
+  // Narrows the picture of the world-to-screen matrices (columns, screen centre 2048) in `num` quadwords just unpacked to `at`.
+  // Most come with a clip space twin four quadwords before or after, which is the same projection without the screen's centre and
+  // scale: that relation holds for any model matrix, so it identifies both. One without a twin has to be a plain camera.
+  // Menus have no perspective: their W does not depend on position. Everything is computed from the untouched `words`, so a
+  // matrix recognised twice is still adjusted once.
+  void widen(u32 at, u32 num, const u32* words) {
+    struct Rows { double x[4], y[4], w[4]; };  // x and y from the centre
+    auto rows = [&](u32 n, double centre) {
+      Rows r;
+      for (u32 e = 0; e < 4; e++) {
+        float v[4]; std::memcpy(v, words + (n + e) * 4, 16);
+        r.w[e] = v[3]; r.x[e] = v[0] - centre * v[3]; r.y[e] = v[1] - centre * v[3];
+      }
+      return r;
+    };
+    auto dot = [](const double* a, const double* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    auto multiple = [&](const double* a, const double* b, double least, double most) {  // a = k * b
+      const double k = dot(a, b) / dot(b, b), d[3] = {a[0] - k * b[0], a[1] - k * b[1], a[2] - k * b[2]};
+      return k > least && k < most && dot(d, d) < 4e-6 * dot(a, a);
+    };
+    auto screen = [&](const Rows& s) {
+      const double ww = dot(s.w, s.w), xx = dot(s.x, s.x), yy = dot(s.y, s.y);
+      return ww > 1e-12 && xx > 1e3 * ww && xx < 1e8 * ww && yy > 1e3 * ww && yy < 1e8 * ww;
+    };
+    auto twins = [&](const Rows& s, const Rows& t) {
+      return screen(s) && multiple(s.w, t.w, 0.999, 1.001) && multiple(s.x, t.x, 1024, 4096) && multiple(s.y, t.y, 256, 4096);
+    };
+    auto plain = [&](const Rows& s) {  // square to the view, and of the 4:3 picture's proportions
+      const double ww = dot(s.w, s.w), xx = dot(s.x, s.x), yy = dot(s.y, s.y), xw = dot(s.x, s.w), yw = dot(s.y, s.w), xy = dot(s.x, s.y);
+      return screen(s) && std::abs(xw) < 0.5 * ww && std::abs(yw) < 0.5 * ww && xy * xy < 1e-4 * xx * yy && std::abs(xx / yy - 2.9388) < 0.06;
+    };
+    auto put = [&](u32 n, double centre) {
+      for (u32 e = 0; e < 4; e++) {
+        float v[4]; std::memcpy(v, words + (n + e) * 4, 16);
+        store(at + n + e, 0, std::bit_cast<u32>(float(wide * double(v[0]) + (1 - double(wide)) * centre * v[3])));
+      }
+    };
+    for (u32 n = 0, end = 0; n + 4 <= num; n++) {  // `end` is behind the last pair, whose second half may also belong to a third matrix
+      if (n < end && n + 4 != end) continue;
+      const Rows s = rows(n, 2048);
+      if (n + 8 <= num) {
+        const bool first = twins(s, rows(n + 4, 0));
+        if (first || twins(rows(n + 4, 2048), rows(n, 0))) { put(n, first ? 2048 : 0); put(n + 4, first ? 0 : 2048); end = n + 8; continue; }
+      }
+      if (n >= end && plain(s)) { put(n, 2048); end = n + 4; n += 3; }
+    }
+  }
   // Expands packed vertex data into data memory. `words` holds the whole payload.
   void unpack(u32 code, const u32* words) {
     const u32 cmd = code >> 24 & 0x7F, vl = cmd & 3, vn = cmd >> 2 & 3, num = code >> 16 & 255 ? code >> 16 & 255 : 256;
@@ -428,6 +477,7 @@ struct Vu1 {
     }
     if (!masked && !mode && vn == 3 && vl == 0 && cl == w && (addr & 1023) + num <= 1024) {
       std::memcpy(&data[(addr & 1023) * 16], b, num * 16);
+      if (wide != 1) widen(addr, num, words);
       return;
     }
     for (u32 n = 0, k = 0; n < num; n++) {

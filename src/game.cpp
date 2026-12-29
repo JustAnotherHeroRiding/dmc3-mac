@@ -37,6 +37,8 @@ std::string Game::run() try {
   gOnField = [&](Ctx& x) {
     auto& n = K(x);
     fields = n.vblanks;
+    const float scale = wideScale;
+    n.vu.wide = scale > 0 && scale < 1 ? scale : 1;
     if (stop) { x.halt(Stop::Budget, x.pc); return; }
     if (!paced) return;
     const Pace p = pace ? pace(films.field(n.ipu.blocks, n.vuStarts)) : Pace{};

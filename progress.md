@@ -59,4 +59,14 @@ A conservative backward analysis of 10,493 original-resolution batches found no 
 
 The offline compare tool now accepts `wide` as its mode. Three 3024 × 1899 replays measured 13.63–13.73 ms GPU and 17.85–18.11 ms p95. Worst intervals were 18.12, 18.81 and 27.53 ms. The 4:3 control measured 12.02–12.03 ms with identical final pixels. GS memory matched for all runs.
 
-This measures fill cost using the original camera. The wider surface alone stretches the recorded scene. It does not measure the additional geometry of a wider camera. The app still uses 4:3 until the camera and presentation changes are verified.
+This measures fill cost using the original camera. The wider surface alone stretches the recorded scene. It does not measure the additional geometry of a wider camera. This experiment preceded the camera and presentation changes below.
+
+## Widescreen camera and presentation
+
+Choose Window → Widescreen (Fast Metal) with ⌘5 and use ⌃⌘F for fullscreen. Balanced remains the startup preset. The new mode uses the unobstructed display area up to 4096 pixels per side. Original-resolution films and menus retain their 4:3 presentation.
+
+Writing a camera value once per field failed because the game replaced it. Adjusting just one VU1 matrix reached about 0.1% of vertices. Instead, identify perspective matrices as VIF1 uploads them and scale the horizontal projection and matching clipping transform together. A prototype comparison found no changes in 10,108 early menu and movie vertices. In matched gameplay batches about 98.9% of 9.75 million vertices followed the new projection. This comparison excludes batches whose vertex count changed.
+
+With stricter matrix matching, the silent offscreen Mission 1 run at 3024 × 1899 averaged 11.33 ms elapsed and 11.31 ms GPU over fields 2091–3520. The last 100 combat updates averaged 12.11 ms elapsed, 12.03 ms GPU and 5.29 ms game CPU. CPU and GPU overlap. Captures show extra scenery on both sides of the shop. These averages do not establish a worst-case frame time.
+
+Still to check are HUD proportions, CPU-side culling at the new edges, effects in other missions, and interactive preset changes. The app and the silent harness use the same camera code. The harness bypasses window presentation.

@@ -28,7 +28,7 @@ static Options gOptions;
 // Finished pictures on their way from the renderer to the window. A picture is reused only when it is neither the newest one nor
 // in use by either side.
 class Pictures {
-  struct Slot { id<MTLTexture> texture; u32 users = 0; };
+  struct Slot { id<MTLTexture> texture; u32 users = 0; bool wide = false; };  // wide: shown in the shape of its pixels, else as 4:3
   std::mutex lock_;
   Slot slot_[8];
   int newest_ = -1;
@@ -36,7 +36,7 @@ class Pictures {
  public:
   u64 made = 0;  // under the lock as well; read after the threads ended or through `count`
   u64 count() { std::lock_guard l(lock_); return made; }
-  int claim(id<MTLDevice> dev, u32 w, u32 h, id<MTLTexture> __strong& out) {
+  int claim(id<MTLDevice> dev, u32 w, u32 h, bool wide, id<MTLTexture> __strong& out) {
     std::lock_guard l(lock_);
     for (int i = 0; i < 8; i++) {  // large pictures must not stay behind after a change of size
       Slot& s = slot_[i];
@@ -51,15 +51,15 @@ class Pictures {
         s.texture = [dev newTextureWithDescriptor:d];
       }
       if (!s.texture) return -1;
-      s.users = 1; out = s.texture;
+      s.users = 1; s.wide = wide; out = s.texture;
       return i;
     }
     return -1;
   }
   void publish(int i) { std::lock_guard l(lock_); slot_[i].users--; newest_ = i; made++; }
-  int take(id<MTLTexture> __strong& out) {
+  int take(id<MTLTexture> __strong& out, bool& wide) {
     std::lock_guard l(lock_);
-    if (newest_ >= 0) { slot_[newest_].users++; out = slot_[newest_].texture; }
+    if (newest_ >= 0) { slot_[newest_].users++; out = slot_[newest_].texture; wide = slot_[newest_].wide; }
     return newest_;
   }
   void release(int i) { std::lock_guard l(lock_); slot_[i].users--; }
@@ -68,6 +68,18 @@ class Pictures {
 // The largest exact 4:3 picture in whole pixels: a television picture is 4:3.
 struct Extent { u32 w, h; };
 static Extent television(double w, double h) { const u32 k = u32(std::max(1.0, std::min(w / 4, h / 3) + 1e-6)); return {k * 4, k * 3}; }
+// The picture for the widescreen preset: all of the space, within the 4096 pixels a side the renderer draws. 4:3 where the space is no
+// wider than that, since a camera can only add to the sides, or is smaller than the renderer's least wide size.
+static Extent widescreen(double w, double h) {
+  const double k = std::min(1.0, 4096 / std::max(w, h));
+  const Extent e{u32(std::round(w * k)), u32(std::round(h * k))};
+  return e.w * 3 > e.h * 4 && e.w >= 512 && e.h >= 256 ? e : television(w, h);
+}
+// The largest picture of the shape of `t` that fits. At the size of the texture its pixels are shown one to one.
+static Extent fitted(Extent t, double w, double h) {
+  const double k = std::min(w / t.w, h / t.h);
+  return {u32(std::max(1.0, std::round(t.w * k))), u32(std::max(1.0, std::round(t.h * k)))};
+}
 // The part of a screen that the camera housing leaves free, in screen coordinates.
 static NSRect unobstructed(NSScreen* s) {
   const NSRect f = s.frame; const NSEdgeInsets e = s.safeAreaInsets;
@@ -130,7 +142,7 @@ static NSString* const kControls = @"Controller (by position)\n"
   id<MTLCommandQueue> queue_;
   id<MTLRenderPipelineState> show_;
   Pictures pictures_;
-  NSInteger quality_;  // 0 original, 1 balanced, 2 native, 3 native with Metal surfaces
+  NSInteger quality_;  // 0 original, 1 balanced, 2 native, 3 native with Metal surfaces, 4 the same in the shape of the screen
   std::atomic<u64> drawSize_;  // mode in the top byte, then width and height; zero for original
   Fields fields_;
   AudioOut audio_;
@@ -212,10 +224,10 @@ fragment float4 show(Corner c [[stage_in]], texture2d<float> t [[texture(0)]]) {
   [view addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
   [view addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
   [view addItem:NSMenuItem.separatorItem];
-  NSArray<NSString*>* modes = @[@"Original PS2", @"Balanced 4:3", @"Native 4:3", @"Native 4:3 (Fast Metal)"];
+  NSArray<NSString*>* modes = @[@"Original PS2", @"Balanced 4:3", @"Native 4:3", @"Native 4:3 (Fast Metal)", @"Widescreen (Fast Metal)"];
   quality_ = gOptions.smoke ? 0 : 1;
   for (NSInteger i = 0; i < NSInteger(modes.count); ++i) {
-    NSMenuItem* item = [view addItemWithTitle:modes[i] action:@selector(setQuality:) keyEquivalent:@[@"1", @"2", @"3", @"4"][i]];
+    NSMenuItem* item = [view addItemWithTitle:modes[i] action:@selector(setQuality:) keyEquivalent:@[@"1", @"2", @"3", @"4", @"5"][i]];
     item.target = self; item.tag = i; item.state = i == quality_ ? NSControlStateValueOn : NSControlStateValueOff;
   }
   [view addItem:NSMenuItem.separatorItem];
@@ -237,12 +249,14 @@ fragment float4 show(Corner c [[stage_in]], texture2d<float> t [[texture(0)]]) {
   [self chooseSize];
 }
 - (void)chooseSize {
-  if (!quality_) { drawSize_ = 0; return; }
+  if (!quality_) { drawSize_ = 0; game_.wideScale = 1; return; }
   NSScreen* s = window_.screen ?: NSScreen.mainScreen;
   const NSSize free = s ? [s convertRectToBacking:unobstructed(s)].size : NSZeroSize;
   if (free.width < 4 || free.height < 3) return;  // no screen at the moment: keep what there is
-  const Extent e = television(free.width, free.height);
-  drawSize_ = u64(quality_) << 56 | u64(e.w) << 32 | e.h;
+  const Extent e = quality_ == 4 ? widescreen(free.width, free.height) : television(free.width, free.height);
+  const bool wide = e.w * 3 > e.h * 4;
+  drawSize_ = u64(quality_ == 4 && !wide ? 3 : quality_) << 56 | u64(e.w) << 32 | e.h;
+  game_.wideScale = wide ? 4.0f * float(e.h) / (3.0f * float(e.w)) : 1.0f;
 }
 - (void)windowDidChangeScreen:(NSNotification*)n { [self chooseSize]; }
 - (void)windowDidChangeBackingProperties:(NSNotification*)n { [self chooseSize]; }
@@ -313,11 +327,14 @@ fragment float4 show(Corner c [[stage_in]], texture2d<float> t [[texture(0)]]) {
       std::vector<u64> v; u64 size = 0;
       while (self->fields_.pop(v)) @autoreleasepool {
         const auto t = Clock::now();
-        if (const u64 want = self->drawSize_; want != size) { size = want; self->renderer_->resolution(size != 0, u32(size >> 32) & 0xFFFFFF, u32(size), size >> 56 == 1, size >> 56 == 3); }
+        if (const u64 want = self->drawSize_; want != size) { size = want; self->renderer_->resolution(size != 0, u32(size >> 32) & 0xFFFFFF, u32(size), size >> 56 == 1, size >> 56 >= 3, size >> 56 == 4); }
         self->renderer_->records(v.data(), v.size(), [&](u64 mark) {
           __block int slot = -1;
+          const u64 drawn = size;
           self->renderer_->present(mark & 1, ^(u32 w, u32 h) {
-            id<MTLTexture> o = nil; slot = self->pictures_.claim(self->renderer_->device(), w, h, o);
+            // Menus and films may still come at the original resolution, whatever the preset; those stay 4:3.
+            const bool wide = drawn == (4ull << 56 | u64(w) << 32 | h);
+            id<MTLTexture> o = nil; slot = self->pictures_.claim(self->renderer_->device(), w, h, wide, o);
             return o;
           }, ^{ self->pictures_.publish(slot); });
         });
@@ -336,7 +353,8 @@ fragment float4 show(Corner c [[stage_in]], texture2d<float> t [[texture(0)]]) {
 - (void)refresh:(CADisplayLink*)link {
   if (!(window_.occlusionState & NSWindowOcclusionStateVisible)) return;
   id<MTLTexture> t = nil;
-  const int slot = pictures_.take(t);
+  bool wide = false;
+  const int slot = pictures_.take(t, wide);
   if (slot < 0) return;
   id<CAMetalDrawable> to = [layer_ nextDrawable];
   if (!to) { pictures_.release(slot); return; }
@@ -354,7 +372,7 @@ fragment float4 show(Corner c [[stage_in]], texture2d<float> t [[texture(0)]]) {
       fw = std::round(NSWidth(seen) * kx); fh = std::round(NSHeight(seen) * ky);
     }
   }
-  const Extent box = television(fw, fh);  // as large as a native picture where the whole screen is free, so its pixels are shown one to one
+  const Extent box = wide ? fitted({u32(t.width), u32(t.height)}, fw, fh) : television(fw, fh);  // as large as a native picture where the whole screen is free, so its pixels are shown one to one
   id<MTLCommandBuffer> cb = [queue_ commandBuffer];
   id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass];
   [e setRenderPipelineState:show_];
