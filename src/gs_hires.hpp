@@ -17,7 +17,7 @@
 
 #define HIRES_SHARED(...) __VA_ARGS__ static NSString* const kHiResShared = @#__VA_ARGS__;
 HIRES_SHARED(
-struct HiResFrame { uint width; uint height; int numX; int denX; int numY; int denY; float scaleX; float scaleY; float shiftU; float shiftV; int offX; int offY; };
+struct HiResFrame { uint width; uint height; int numX; int denX; int numY; int denY; float scaleX; float scaleY; float shiftU; float shiftV; int offX; int offY; int left; };
 struct HiResSetup { long e1[3]; long e2[3]; long z[3]; long area; int box[4]; };
 struct HiResMap { uint fbp; uint fbw; uint fpsm; uint zbp; uint zpsm; uint x0; uint y0; uint w; uint h; };
 )
@@ -54,6 +54,7 @@ vertex HiResVertex hiresVertex(uint id [[vertex_id]], device const Prim* prims [
     const float2 first = float2(f.offX, f.offY) / float2(f.denX, f.denY), v = float2(prims[n].x[k], prims[n].y[k]);
     at = (select(v, first, v <= 0 && v > first) - first) * float2(f.scaleX, f.scaleY) + 0.5f;
   }
+  at.x += f.left;
   return {float4(at.x / 2048 - 1, 1 - at.y / 2048, 0, 1), n};
 }
 
@@ -135,7 +136,7 @@ fragment HiResTarget hiresFragment(HiResVertex in [[stage_in]], uint oldC [[colo
   device const Prim& p = prims[in.prim];
   device const HiResSetup& s = setups[in.prim];
   const HiResTarget keep = {oldC, oldZ};
-  const int i = int(in.position.x), j = int(in.position.y);
+  const int i = int(in.position.x) - ((state >> 28 & 1) != 0 ? f.left : 0), j = int(in.position.y);
   const int px = i * f.numX / (f.denX * 16), py = j * f.numY / (f.denY * 16);
   if (skipping && uint(py & 1) == (p.skip & 1)) return keep;
 
@@ -285,10 +286,15 @@ class HiRes {
       const int g = std::gcd(std::gcd(num, den), off);
       num /= g; den /= g; off /= g;
     };
-    f_.width = width; f_.height = height;
-    rule(width, nativeWidth, f_.numX, f_.denX, f_.offX); rule(height, nativeHeight, f_.numY, f_.denY, f_.offY);
-    if (f_.offX % std::gcd(f_.numX, 16 * f_.denX) || f_.offY % std::gcd(f_.numY, 16 * f_.denY)) between_ = 1u << 27;
-    f_.scaleX = float(f_.denX) / float(f_.numX); f_.scaleY = float(f_.denY) / float(f_.numY);
+    auto frame = [&](u32 w, HiResFrame& f, u32& between) {
+      f.width = w; f.height = height; f.left = int(width - w) / 2;
+      rule(w, nativeWidth, f.numX, f.denX, f.offX); rule(height, nativeHeight, f.numY, f.denY, f.offY);
+      between = f.offX % std::gcd(f.numX, 16 * f.denX) || f.offY % std::gcd(f.numY, 16 * f.denY) ? 1u << 27 : 0;
+      f.scaleX = float(f.denX) / float(f.numX); f.scaleY = float(f.denY) / float(f.numY);
+    };
+    frame(width, f_, between_);
+    const u32 television = height / 3 * 4;  // the columns of a 4:3 picture of this height, in the middle of a wider one
+    frame(television >= nativeWidth ? std::min(width, television) : width, flat_, flatBetween_);
 
     NSError* err = nil;
     NSString* src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n#define SURFACE_RENDERER 1\n%@\n%@\n%@\n%@", kShared, kShader, kHiResShared, kHiResShader];
@@ -354,23 +360,26 @@ class HiRes {
   // Appends a primitive as Renderer::draw makes it, with triangles wound to a positive area and `clut` set. Its native box is not
   // used: a primitive that misses every native sample may still cover pixels here. With `snapshot` it reads the last drawing
   // `source`, a surface of the same scale, instead of GS memory. False when it cannot be drawn here; encode what was collected before drawing it some other way.
-  bool add(const Prim& p, const Scissor& sc, bool snapshot = false, id<MTLTexture> source = nil) {
+  // With `flat` it keeps 4:3 proportions, in the middle of a wider picture.
+  bool add(const Prim& p, const Scissor& sc, bool snapshot = false, id<MTLTexture> source = nil, bool flat = false) {
     if (full() || !supported(p, snapshot)) return false;
+    flat = flat && flat_.left;
+    const HiResFrame& f = flat ? flat_ : f_;
     auto up = [](long long v, int den, int num) { v *= den; return int(v >= 0 ? (v + num - 1) / num : -(-v / num)); };  // first sample at or after v
     const int n = p.type == 3 ? 2 : 3;
     const auto [xa, xb] = std::minmax_element(p.x, p.x + n); const auto [ya, yb] = std::minmax_element(p.y, p.y + n);
-    const int cx0 = std::max(0, up(sc.x0 * 16ll, f_.denX, f_.numX)), cx1 = std::min(int(f_.width), up((sc.x1 + 1) * 16ll, f_.denX, f_.numX));
-    const int cy0 = std::max(0, up(sc.y0 * 16ll, f_.denY, f_.numY)), cy1 = std::min(int(f_.height), up((sc.y1 + 1) * 16ll, f_.denY, f_.numY));
+    const int cx0 = std::max(0, up(sc.x0 * 16ll, f.denX, f.numX)), cx1 = std::min(int(f.width), up((sc.x1 + 1) * 16ll, f.denX, f.numX));
+    const int cy0 = std::max(0, up(sc.y0 * 16ll, f.denY, f.numY)), cy1 = std::min(int(f.height), up((sc.y1 + 1) * 16ll, f.denY, f.numY));
     // Sprites have exact boxes. For triangles, one pixel of slack; the hardware decides.
     auto sample = [&](int v, int den, int num, int off) { return p.type == 3 ? up(v, den, num) : int(std::floor((double(v) * den - off) / num)); };
     const int more = p.type == 3 ? 0 : 1;
-    const int x0 = std::max(cx0, sample(*xa, f_.denX, f_.numX, f_.offX)), x1 = std::min(cx1, sample(*xb, f_.denX, f_.numX, f_.offX) + more);
-    const int y0 = std::max(cy0, sample(*ya, f_.denY, f_.numY, f_.offY)), y1 = std::min(cy1, sample(*yb, f_.denY, f_.numY, f_.offY) + more);
+    const int x0 = std::max(cx0, sample(*xa, f.denX, f.numX, f.offX)), x1 = std::min(cx1, sample(*xb, f.denX, f.numX, f.offX) + more);
+    const int y0 = std::max(cy0, sample(*ya, f.denY, f.numY, f.offY)), y1 = std::min(cy1, sample(*yb, f.denY, f.numY, f.offY) + more);
     if (x0 >= x1 || y0 >= y1) return true;
 
     Slot& s = slot_[at_];
     HiResSetup& o = static_cast<HiResSetup*>(s.setups.contents)[nPrim_];
-    if (p.type == 2) { if (!setup(p, o)) return true; }
+    if (p.type == 2) { if (!setup(p, f, o)) return true; }
     else { o.box[0] = x0; o.box[1] = x1; o.box[2] = y0; o.box[3] = y1; }
     static_cast<Prim*>(s.prims.contents)[nPrim_] = p;
     u32 path = snapshot ? Snapshot : !p.tme ? 1 : p.tpsm == gs::T8 || p.tpsm == gs::T4 ? 2 : p.tpsm == gs::C32 ? 4 : p.tpsm == gs::C16 ? 5 : 0;
@@ -387,9 +396,9 @@ class HiRes {
       }
     }
     const u64 indexed = path == 2 && p.type == 2 ? 1 | u32(p.tpsm == gs::T8) << 1 | (p.wms & 3) << 2 | (p.wmt & 3) << 4 : 0;
-    const u64 kind = indexed << 40 | u64(path) << 32 | state(p) | (p.type == 2 ? between_ : 0);
-    const MTLScissorRect clip{NSUInteger(cx0), NSUInteger(cy0), NSUInteger(cx1 - cx0), NSUInteger(cy1 - cy0)};
-    if (runs_.empty() || runs_.back().kind != kind || runs_.back().source != source || std::memcmp(&runs_.back().clip, &clip, sizeof clip)) runs_.push_back({kind, clip, nIndex_, 0, source});
+    const u64 kind = indexed << 40 | u64(path) << 32 | state(p) | (p.type == 2 ? flat ? flatBetween_ : between_ : 0) | (flat ? 1u << 28 : 0);
+    const MTLScissorRect clip{NSUInteger(cx0 + f.left), NSUInteger(cy0), NSUInteger(cx1 - cx0), NSUInteger(cy1 - cy0)};
+    if (runs_.empty() || runs_.back().kind != kind || runs_.back().source != source || runs_.back().flat != flat || std::memcmp(&runs_.back().clip, &clip, sizeof clip)) runs_.push_back({kind, clip, nIndex_, 0, source, flat});
     u32* index = static_cast<u32*>(s.index.contents) + nIndex_;
     const u32 base = nPrim_++ * 4;
     if (p.type == 2) for (u32 k = 0; k < 3; k++) index[k] = base + k;
@@ -431,8 +440,13 @@ class HiRes {
     for (NSUInteger i = 1; i <= 3; i++) [e setFragmentBuffer:vram offset:0 atIndex:i];
     [e setFragmentBuffer:palettes offset:0 atIndex:5]; [e setFragmentBytes:&f length:sizeof f atIndex:6]; [e setFragmentBuffer:s.setups offset:0 atIndex:7];
     [e setFragmentTexture:indices atIndex:0]; [e setFragmentTexture:colors_ atIndex:2];
-    u64 kind = ~0ull;
+    u64 kind = ~0ull; bool flat = false;
     for (const Run& r : runs_) {
+      if (r.flat != flat) {
+        flat = r.flat;
+        HiResFrame g = flat ? flat_ : f_; g.shiftU = shiftU; g.shiftV = shiftV;
+        [e setVertexBytes:&g length:sizeof g atIndex:2]; [e setFragmentBytes:&g length:sizeof g atIndex:6];
+      }
       if (r.kind != kind) [e setRenderPipelineState:pipeline(kind = r.kind)];
       if (pathOf(r.kind) == Snapshot) [e setFragmentTexture:r.source atIndex:1];
       [e setScissorRect:r.clip];
@@ -506,15 +520,15 @@ class HiRes {
   id<MTLTexture> colors_;
   static constexpr u32 Snapshot = 6;
   struct Slot { id<MTLBuffer> prims, setups, index; };
-  struct Run { u64 kind; MTLScissorRect clip; u32 first, count; id<MTLTexture> source; };
+  struct Run { u64 kind; MTLScissorRect clip; u32 first, count; id<MTLTexture> source; bool flat; };
   id<MTLDevice> dev_;
   id<MTLLibrary> lib_;
   std::map<u64, id<MTLRenderPipelineState>> draw_;
   id<MTLRenderPipelineState> seedColor_, seedDepth_, fetch_;
   id<MTLComputePipelineState> show_;
   id<MTLTexture> color_, depth_;
-  u32 between_ = 0;
-  HiResFrame f_{};
+  u32 between_ = 0, flatBetween_ = 0;
+  HiResFrame f_{}, flat_{};
   Slot slot_[kSlots];
   std::vector<Run> runs_;
   u32 at_ = 0, nPrim_ = 0, nIndex_ = 0;
@@ -548,12 +562,12 @@ class HiRes {
     return [cb renderCommandEncoderWithDescriptor:d];
   }
   // Edge functions and depth as planes over the pixel grid. The edges are exact integers, scaled by both denominators.
-  bool setup(const Prim& p, HiResSetup& o) const {
+  static bool setup(const Prim& p, const HiResFrame& f, HiResSetup& o) {
     using Wide = __int128;
     const int64_t ax = p.x[0] - p.x[2], ay = p.y[0] - p.y[2], bx = p.x[1] - p.x[0], by = p.y[1] - p.y[0], area = ax * by - ay * bx;
     if (area <= 0) return false;
-    const int64_t kx = int64_t(f_.numX) * f_.denY, ky = int64_t(f_.numY) * f_.denX, k = int64_t(f_.denX) * f_.denY;
-    const int64_t sx = (f_.offX - int64_t(p.x[0]) * f_.denX) * f_.denY, sy = (f_.offY - int64_t(p.y[0]) * f_.denY) * f_.denX;  // from the first corner to pixel (0, 0)
+    const int64_t kx = int64_t(f.numX) * f.denY, ky = int64_t(f.numY) * f.denX, k = int64_t(f.denX) * f.denY;
+    const int64_t sx = (f.offX - int64_t(p.x[0]) * f.denX) * f.denY, sy = (f.offY - int64_t(p.y[0]) * f.denY) * f.denX;  // from the first corner to pixel (0, 0)
     o.e1[0] = -ay * kx; o.e1[1] = ax * ky; o.e1[2] = ax * sy - ay * sx;
     o.e2[0] = -by * kx; o.e2[1] = bx * ky; o.e2[2] = bx * sy - by * sx;
     o.area = area * k;
@@ -561,8 +575,8 @@ class HiRes {
     if (!d1 && !d2) { o.z[0] = o.z[1] = o.z[2] = 0; return true; }
     const int64_t gx = -ay * d1 - by * d2, gy = ax * d1 + bx * d2;
     auto fixed = [](Wide n, Wide d) { n <<= 30; return int64_t((n + (n >= 0 ? d / 2 : -d / 2)) / d); };
-    o.z[0] = fixed(Wide(gx) * f_.numX, Wide(area) * f_.denX);
-    o.z[1] = fixed(Wide(gy) * f_.numY, Wide(area) * f_.denY);
+    o.z[0] = fixed(Wide(gx) * f.numX, Wide(area) * f.denX);
+    o.z[1] = fixed(Wide(gy) * f.numY, Wide(area) * f.denY);
     o.z[2] = fixed(Wide(gx) * sx + Wide(gy) * sy, Wide(area) * k);
     return true;
   }

@@ -816,13 +816,13 @@ class Renderer {
     };
     return axis(p.u, p.s, p.tw, p.wms, p.minu, p.maxu, kWide * 64) && axis(p.v, p.t, p.th, p.wmt, p.minv, p.maxv, kRows * 32);
   }
-  void addHr(const Prim& p, u64 sc) {
+  void addHr(const Prim& p, u64 sc, bool flat) {
     const HiRes::Scissor clip{int(sc & 0x7FF), int(sc >> 16 & 0x7FF), int(sc >> 32 & 0x7FF), int(sc >> 48 & 0x7FF)};
     Surface* source = p.tme && p.tbw[0] == kWide && !(p.tbp[0] & 31) && !p.mxl ? find(p.tbp[0] / 32, false) : nullptr;
     // Surfaces hold 32-bit words, so 16-bit textures at the same address have to come from GS memory.
     if (source == color_ || !source || !HiRes::supported(p, true) || gs::bits(p.tpsm) == 16 || !holds(p)) source = nullptr;
-    if (source) sources_.insert(source);
-    if (p.type != 1) { hr_->add(p, clip, source != nullptr, source ? source->image : nil); return; }
+    if (source) { sources_.insert(source); flat = false; }  // a surface is read at the columns it was drawn in
+    if (p.type != 1) { hr_->add(p, clip, source != nullptr, source ? source->image : nil, flat); return; }
     // A line as a band one native pixel wide across its minor direction.
     const bool flatX = std::abs(p.x[1] - p.x[0]) >= std::abs(p.y[1] - p.y[0]);
     for (int half = 0; half < 2; half++) {
@@ -834,7 +834,7 @@ class Renderer {
       };
       for (int k = 0; k < 3; k++) set(k, end[half][k], side[half][k]);
       if (int64_t(t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) < int64_t(t.y[1] - t.y[0]) * (t.x[2] - t.x[0])) { set(0, end[half][1], side[half][1]); set(1, end[half][0], side[half][0]); }
-      hr_->add(t, clip, source != nullptr, source ? source->image : nil);
+      hr_->add(t, clip, source != nullptr, source ? source->image : nil, flat);
     }
   }
 
@@ -1369,6 +1369,24 @@ class Renderer {
     if (seen) a = {std::min(a.x0, p.x0), std::min(a.y0, p.y0), std::max(a.x1, p.x1), std::max(a.y1, p.y1)};
     add(p, c, a, seen, true);
   }
+  // The game ends the world and its effects with a clear of the whole depth buffer, drawn as if it were a picture, and puts what lies
+  // flat on the screen on top: gauges, text, menus, fades. That lasts until it draws to another picture or the field ends.
+  u32 worldFrame_ = ~0u, worldDepth_ = ~0u; bool overlay_ = false; u64 overlayField_ = ~0ull;
+  // True for what must keep 4:3 proportions in a wide picture: the textured and the smaller parts of that overlay, and uploaded
+  // pictures put straight on the display (films). Plain strips of the full height, eight side by side, are fades and cover the wide picture.
+  // Follows the order of drawing, so it has to see every primitive.
+  bool flat(const Prim& p) {
+    if (overlayField_ != fields) { overlayField_ = fields; overlay_ = false; }
+    const int n = p.type == 3 ? 2 : 3;
+    const auto [xa, xb] = std::minmax_element(p.x, p.x + n); const auto [ya, yb] = std::minmax_element(p.y, p.y + n);
+    const bool tall = p.type == 3 && *ya <= 0 && *yb >= 223 * 16, whole = tall && *xa <= 0 && *xb >= int(kWide) * 1024;
+    if (whole && !p.tme && !p.zmsk && p.fbp != p.zbp && p.fbp != worldDepth_ && p.fbw == kWide && !overlay_) { worldFrame_ = p.fbp; worldDepth_ = p.zbp; }  // clears both
+    if (whole && !p.tme && !p.abe && !p.zmsk && (p.test >> 16 & 7) == 3 && p.fbp == worldDepth_) overlay_ = true;
+    else if (p.fbp != worldFrame_ && p.fbp != worldDepth_) overlay_ = false;
+    if (overlay_) return p.fbp == worldFrame_ && (p.tme || !tall);
+    // Copies of what was drawn are not depth-tested against anything, and read a surface.
+    return whole && p.tme && !p.abe && p.fbp != worldFrame_ && p.fbp != worldDepth_ && (p.test >> 16 & 7) == 7 && !find(p.tbp[0] / 32, false);
+  }
   // `area` is what the primitive may touch, `seen` whether it covers any pixel, `fine` whether it covers samples.
   void add(Prim& p, u32 c, const Area& area, bool seen = true, bool fine = false) {
     const Box b = seen ? Box{u8(p.x0 >> 4), u8(p.y0 >> 4), u8(p.x1 >> 4), u8(p.y1 >> 4)} : Box{1, 1, 0, 0};
@@ -1381,6 +1399,7 @@ class Renderer {
     const Pages writes = p.zmsk ? frame : frame | depth, uses = p.tme ? frame | depth | texPages_ : frame | depth;
     if ((uses & dirty_).any()) settle();
     const bool high = wants(p) && !(usesDepth && (frame & depth).any());
+    const bool keep = hr_ && flat(p);
     if (open_ && ((hr_ && hr_->room() < 2) || nPrim_ == kPrims || nPalette_ == kPalettes || nList_ + need_ + entries > kList || nTile_ + need_ + entries > kList ||
                  (fine && nFineTile_ + kSide * kSide > kList))) commit();
     open();
@@ -1410,7 +1429,7 @@ class Renderer {
     if (high) {
       colorWritten_ |= frame; if (!p.zmsk) depthWritten_ |= depth;
       if (!batchHr_) { batchHr_ = true; color_ = surface(p.fbp / 32, false); depth_ = surface(p.zbp / 32, true); }
-      addHr(p, r[0x40 + c]);
+      addHr(p, r[0x40 + c], keep);
     }
   }
   void texture(Prim& p, u32 c) {

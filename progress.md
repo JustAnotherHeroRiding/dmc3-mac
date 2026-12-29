@@ -33,7 +33,7 @@ The final frame and GS memory matched the reference. A temporary comparison foun
 ## Roadmap
 
 1. Completed for Mission 1 — decoded texture reuse, indexed shader specialization and a wider camera. Retain integer filtering and the original GS path based on the experiments below.
-2. In progress — preserve HUD proportions and distinguish fixed overlays from projected effects and full-screen compositing.
+2. Implemented for the shop fight — center fixed overlays and preserve full-width fades. Check other draw orders and film borders.
 3. Next — test interactive preset changes, menus, movies and fixed cameras. Look for late object appearances near the new edges. Capture an effects-heavy boss and compare slow updates against the shop fight.
 4. Use those traces to rank remaining GPU work by time. Revisit original-resolution draws only with evidence that later reads can be served correctly.
 5. Profile native geometry processing and CPU translation costs after the GPU changes. Replace individual hot operations only with measured wins.
@@ -68,10 +68,18 @@ Writing a camera value once per field failed because the game replaced it. Adjus
 
 With stricter matrix matching, the silent offscreen Mission 1 run at 3024 × 1899 averaged 11.33 ms elapsed and 11.31 ms GPU over fields 2091–3520. The last 100 combat updates averaged 12.11 ms elapsed, 12.03 ms GPU and 5.29 ms game CPU. CPU and GPU overlap. Captures show extra scenery on both sides of the shop. These averages do not establish a worst-case frame time.
 
-Still to check are HUD proportions, CPU-side culling at the new edges, effects in other missions, and interactive preset changes. The app and the silent harness use the same camera code. The harness bypasses window presentation.
+Still to check are CPU-side culling at the new edges, effects in other missions, and interactive preset changes. The app and the silent harness use the same camera code. The harness bypasses window presentation.
 
 ## Widescreen combat reference
 
 A second silent capture of fields 3521–3620 measured 12.12 ms elapsed and 12.03 ms GPU per update. Replaying those 100 updates at 3024 × 1899 before HUD correction took 12.08 ms GPU on average. Completion intervals were 11.98 ms median, 12.70 ms p95 and 17.74 ms maximum. No interval reached 20 ms. The longest individual command buffer lasted 32.83 ms because buffers can overlap. Throughput alone does not bound latency. Original and high-resolution runs ended with identical GS memory.
 
 The ignored local directory `build/mission1-profile` contains `wide-combat-gs.bin.gz`, the route, profile and replay timings. The capture includes actual widened geometry and can be reused for renderer comparisons.
+
+## HUD, menus and fades
+
+The game clears depth between world effects and overlays in all 3,500 drawing fields of the 3,621-field sample. No perspective-textured primitives followed that clear. Center the overlay in the middle 2532 columns of the wide picture. The first attempt also squeezed fades. The corrected rule keeps all 56,000 untextured full-height strips wide. It also recognizes 347 directly uploaded pictures as likely movie or logo frames.
+
+The silent scene measured 11.98–12.07 ms GPU before and 12.07–12.09 ms after. This change preserves proportions. Three offline replays of the final camera recording averaged 12.04 ms GPU each, with 12.67–12.74 ms p95 and 16.69 ms worst across 300 completion intervals. GS memory matched in every comparison. The 4:3 control averaged 12.06 ms and its last image matched the reference byte for byte. The wide combat image shows an unstretched lock-on ring and centered HUD with scenery on both sides.
+
+The route switched to wide after field 2090. Verify earlier title screens and movie borders separately. Side areas beside centered imagery may retain previous content. A different depth-clear sequence may leave overlays stretched. Check moving lock-on targets and CPU-positioned effects in other rooms.
