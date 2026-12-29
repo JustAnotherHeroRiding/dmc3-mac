@@ -410,6 +410,15 @@ struct Vu1 {
       const double ww = dot(s.w, s.w), xx = dot(s.x, s.x), yy = dot(s.y, s.y), xw = dot(s.x, s.w), yw = dot(s.y, s.w), xy = dot(s.x, s.y);
       return screen(s) && std::abs(xw) < 0.5 * ww && std::abs(yw) < 0.5 * ww && xy * xy < 1e-4 * xx * yy && std::abs(xx / yy - 2.9388) < 0.06;
     };
+    // A match one quadword off can put a GIF tag in the unchecked last column.
+    // Its loop count and end bit look like a subnormal float. Scaling it corrupts the packet.
+    auto numbers = [&](u32 n, u32 count) {
+      for (u32 k = n * 4; k < (n + count) * 4; k++) {
+        const u32 exponent = words[k] >> 23 & 255;
+        if (exponent == 255 || (!exponent && (words[k] << 1))) return false;
+      }
+      return true;
+    };
     auto put = [&](u32 n, double centre) {
       for (u32 e = 0; e < 4; e++) {
         float v[4]; std::memcpy(v, words + (n + e) * 4, 16);
@@ -421,9 +430,9 @@ struct Vu1 {
       const Rows s = rows(n, 2048);
       if (n + 8 <= num) {
         const bool first = twins(s, rows(n + 4, 0));
-        if (first || twins(rows(n + 4, 2048), rows(n, 0))) { put(n, first ? 2048 : 0); put(n + 4, first ? 0 : 2048); end = n + 8; continue; }
+        if ((first || twins(rows(n + 4, 2048), rows(n, 0))) && numbers(n, 8)) { put(n, first ? 2048 : 0); put(n + 4, first ? 0 : 2048); end = n + 8; continue; }
       }
-      if (n >= end && plain(s)) { put(n, 2048); end = n + 4; n += 3; }
+      if (n >= end && plain(s) && numbers(n, 4)) { put(n, 2048); end = n + 4; n += 3; }
     }
   }
   // Expands packed vertex data into data memory. `words` holds the whole payload.

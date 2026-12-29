@@ -97,3 +97,9 @@ The extended wide route produced malformed commands at field 22,664. Two packets
 Use Window → Capture Incident (⌘⇧D) before changing modes or quitting. Wait for the window title to show the result. Each capture stays local in `build/incidents` or `~/Library/Logs/DMC3`. It contains pictures before and after readback, a four-field graphics replay, register and audio counters, and up to 30 seconds of timing history. There is no recording of audio samples or saves. Readback may briefly stall or refresh surfaces. If no field arrives for ten seconds only counters are available.
 
 An offline check fed ten updates from the wide combat recording through the app capture code. Both PNGs, diagnostics, history and the replay were written. The four captured fields replayed with identical final graphics memory in both modes. The interactive shortcut and live audio path remain to be checked.
+
+## Widescreen command corruption fixed
+
+The matrix recognition introduced by `afffea3` accepted a window one quadword out of alignment at updates 22,664 and 22,666. Its final column included a GIF packet header. Horizontal scaling changed 0x8001 (one loop with the end bit set) to 0x6b2d (27,437 loops with no end bit). This explains how geometry values reached unrelated graphics registers. The bad packets were also present with Metal drawing disabled.
+
+Reject matrix candidates containing subnormal or nonfinite elements before modifying either matrix. On the same sequence to update 22,700 the guard rejected two matches. The fixed wide run and unchanged-camera control each had zero overlong packets and a maximum of 181 quadwords. No scanline register writes occurred in the fixed run. A subsequent full Metal verification was stopped to avoid competing with live play. The fix is verified at packet generation. The exact user image and audio failure remain unconfirmed. The local input sequence is in `build/mission1-profile/incident-route`.
