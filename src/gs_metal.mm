@@ -3,7 +3,7 @@
 //   gs_metal <stream> <field.png>                redraws the fields recorded by a game run and saves the last displayed one
 //   gs_metal <stream> <field.png> <full.png>     also saves the full picture the window shows, made of the last fields
 //   gs_metal <stream> <field.png> fast           skips the provenance renders
-//   gs_metal <stream> compare <folder> [w h [balanced]]     draws the stream both ways, checks that high resolution leaves local memory alone,
+//   gs_metal <stream> compare <folder> [w h [balanced|surfaces|wide]]     draws the stream both ways, checks that high resolution leaves local memory alone,
 //                                                compares and times the pictures and saves a matched pair as <folder>-*.png
 //   gs_metal <stream> state <fields>             lists targets, offsets, textures that were drawn, and display circuits; no pixels
 #import <CoreGraphics/CoreGraphics.h>
@@ -288,10 +288,11 @@ static double detail(const Image& o) {
   double s = 0; for (u32 y = 1; y < o.h; y++) for (u32 x = 1; x < o.w; x++) { const double a = lum(x, y) - lum(x - 1, y), b = lum(x, y) - lum(x, y - 1); s += a * a + b * b; }
   return std::sqrt(s / (double(o.w - 1) * (o.h - 1)));
 }
-static int compare(const std::vector<u64>& d, size_t head, const std::string& out, u32 w, u32 h, bool balanced, bool surfaces) {
+static int compare(const std::vector<u64>& d, size_t head, const std::string& out, u32 w, u32 h, const std::string& mode) {
+  const bool balanced = mode == "balanced", wide = mode == "wide", surfaces = wide || mode == "surfaces";
   struct Run { std::vector<double> intervals; Image shown, samples, plain; std::vector<uint8_t> memory; double gpu = 0, wall = 0, worst = 0; u64 fields = 0, batches = 0, fine = 0, rereads = 0; };
   auto play = [&](bool fine, bool timed) {
-    Run o; Renderer g; if (fine) g.resolution(true, w, h, balanced, surfaces);
+    Run o; Renderer g; if (fine) g.resolution(true, w, h, balanced, surfaces, wide);
     g.load(reinterpret_cast<const uint8_t*>(&d[1]), &d[1 + gs::kVram / 8]);
     id<MTLTexture> t = nil; id<MTLTexture> __strong* shown = &t;
     std::vector<id<MTLCommandBuffer>> commands;
@@ -384,7 +385,7 @@ int main(int argc, char** argv) {
       f.seekg(0); f.read(reinterpret_cast<char*>(d.data()), std::streamsize(d.size() * 8));
       constexpr size_t head = 1 + gs::kVram / 8 + 128;
       if (d.size() < head || d[0] != gs::kMagic) throw std::runtime_error("not a GS command stream");
-      if (argc > 3 && std::string(argv[2]) == "compare") return compare(d, head, argv[3], argc > 5 ? u32(std::atoi(argv[4])) : 3024, argc > 5 ? u32(std::atoi(argv[5])) : 1900, argc > 6 && std::string(argv[6]) == "balanced", argc > 6 && std::string(argv[6]) == "surfaces");
+      if (argc > 3 && std::string(argv[2]) == "compare") return compare(d, head, argv[3], argc > 5 ? u32(std::atoi(argv[4])) : 3024, argc > 5 ? u32(std::atoi(argv[5])) : 1900, argc > 6 ? argv[6] : "");
       if (argc > 3 && std::string(argv[2]) == "state") { state(d, head, std::atoi(argv[3])); return 0; }
       Renderer g(true);
       g.load(reinterpret_cast<const uint8_t*>(&d[1]), &d[1 + gs::kVram / 8]);

@@ -48,3 +48,15 @@ The combined build took 12.20 ms in two runs. Completion intervals reached 16.50
 A 4-bit texture view, skipping equal palette indices, merging filter branches with 16-bit coordinates and a palette texture view gave no clear gain. Grouping all taps into one load cost about 0.25 ms more. These changes were removed.
 
 The first 3024 × 1899 benchmark request produced a 2532 × 1899 picture because of the 4:3 size constraint. Its 12.23 ms result is excluded from widescreen measurements.
+
+## Hardware filtering and original GS dependencies
+
+Metal bilinear filtering differed from GS integer rounding by one color level in 9.7% of random samples and 5.2% of smooth samples. The test covered 16.6 million samples per pattern and all 1/16 weight combinations. Keep hardware gather with integer interpolation.
+
+A conservative backward analysis of 10,493 original-resolution batches found no entirely unused batch or tile. Later draws often sample earlier results. Ignoring these texture reads would incorrectly flag roughly 28% of primitive and tile pairs. Removing 512 fully covered entries per update saved no measurable time (12.16–12.23 ms versus 12.07–12.24 ms). The change was reverted. Triangle textures were tracked by whole pages and other buffer formats were conservatively retained.
+
+## Wide Metal surfaces
+
+The offline compare tool now accepts `wide` as its mode. Three 3024 × 1899 replays measured 13.63–13.73 ms GPU and 17.85–18.11 ms p95. Worst intervals were 18.12, 18.81 and 27.53 ms. The 4:3 control measured 12.02–12.03 ms with identical final pixels. GS memory matched for all runs.
+
+This measures fill cost using the original camera. The wider surface alone stretches the recorded scene. It does not measure the additional geometry of a wider camera. The app still uses 4:3 until the camera and presentation changes are verified.

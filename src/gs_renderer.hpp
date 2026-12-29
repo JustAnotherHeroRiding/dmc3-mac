@@ -1538,11 +1538,17 @@ class Renderer {
   }
   ~Renderer() { commit(); for (Pool& p : pool_) if (p.cb) [p.cb waitUntilCompleted]; }
   // High resolution for pictures of `w` by `h` pixels or less, or the ordinary one. To be called between fields. The picture is the
-  // largest one of exactly 4:3 that fits.
-  void resolution(bool fine, u32 w = 0, u32 h = 0, bool balanced = false, bool surfaces = false) {
+  // largest one of exactly 4:3 that fits. With `wide`, surfaces have the requested size itself, reduced in proportion if a side
+  // exceeds 4096; the same view then fills that shape, so only a camera made for it looks right.
+  void resolution(bool fine, u32 w = 0, u32 h = 0, bool balanced = false, bool surfaces = false, bool wide = false) {
     const u32 prevW = outW_, prevH = outH_;
-    const u32 k = surfaces ? std::clamp(std::min(w / 4, h / 3), 128u, 1024u) : std::min(w / 4, h / 3);
-    outW_ = std::max(k, 80u) * 4; outH_ = std::max(k, 80u) * 3;
+    if (surfaces && wide) {
+      const u64 longest = std::max({w, h, 4096u});
+      outW_ = std::max(u32(u64(w) * 4096 / longest), kWide * 64); outH_ = std::max(u32(u64(h) * 4096 / longest), kRows * 32);
+    } else {
+      const u32 k = surfaces ? std::clamp(std::min(w / 4, h / 3), 128u, 1024u) : std::min(w / 4, h / 3);
+      outW_ = std::max(k, 80u) * 4; outH_ = std::max(k, 80u) * 3;
+    }
     if (surfaces && hr_ && prevW == outW_ && prevH == outH_) return;
     if (hr_ || surfaces) {
       flush();
