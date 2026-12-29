@@ -1,0 +1,7 @@
+/build/
+/data/
+/DMC3.app/
+.DS_Store
+*.iso
+*.elf
+*.zip

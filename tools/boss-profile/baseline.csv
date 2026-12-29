@@ -1,0 +1,3 @@
+device,boss,mission,first_field,last_field,wall_ms,cpu_all_threads_ms,game_thread_cpu_ms,renderer_cpu_ms,gpu_busy_ms,renderer_gpu_wait_events_per_field,game_renderer_wait_ms,command_buffers,triangles,sprites,lines,vu1_pairs
+M4 Pro,Vergil,20,13701,14000,6.499,7.914,6.470,1.377,4.231,0.003,0.003,1.00,13714.2,461.1,18.2,1815426
+M4 Pro,Cerberus,18,15531,15830,7.268,8.832,6.932,1.806,4.690,0.567,0.298,1.56,18802.2,290.1,207.9,1750570

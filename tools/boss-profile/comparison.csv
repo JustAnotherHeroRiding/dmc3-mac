@@ -1,0 +1,23 @@
+scene,end_field,version,wall_ms,game_thread_cpu_ms,gpu_busy_ms,buffer_wait_events_per_field,native_vu_percent,interpreted_pairs_per_field
+Nevan,3910,original,6.676,6.436,4.592,0.547,98.8,18036.0
+Nevan,3910,optimized,6.685,6.64,4.375,0.003,99.98,301.0
+Cerberus,4940,original,7.504,7.019,4.687,0.563,98.37,28496.0
+Cerberus,4940,optimized,6.837,6.797,4.43,0.003,99.98,379.0
+Gigapede,7000,original,3.03,2.442,1.973,1.07,99.46,2334.0
+Gigapede,7000,optimized,2.723,2.608,1.451,0.52,100.0,21.0
+Beowulf,8030,original,7.405,7.314,4.852,0.55,99.05,16665.0
+Beowulf,8030,optimized,7.577,7.535,4.684,0.003,99.99,115.0
+Geryon,9060,original,8.077,7.892,5.48,0.66,97.92,39693.0
+Geryon,9060,optimized,7.688,7.658,5.224,0.113,99.98,416.0
+Doppelganger,10090,original,6.718,6.7,4.428,0.543,82.35,216744.0
+Doppelganger,10090,optimized,5.264,5.235,3.464,0.003,99.86,1732.0
+Mission 3 street,12190,original,7.642,7.612,5.351,0.003,99.28,12187.0
+Mission 3 street,12190,optimized,7.645,7.595,5.067,0.003,99.98,383.0
+Mission 3 room 5,13260,original,6.571,6.066,4.773,0.51,98.76,16559.0
+Mission 3 room 5,13260,optimized,6.122,6.089,4.253,0.127,99.99,160.0
+Mission 3 room 3,14780,original,5.502,5.485,3.501,0.003,98.91,13359.0
+Mission 3 room 3,14780,optimized,5.412,5.389,3.5,0.003,99.96,531.0
+Mission 13 entrance,15810,original,5.314,5.283,3.606,0.003,98.42,20481.0
+Mission 13 entrance,15810,optimized,5.145,5.122,3.488,0.003,99.93,849.0
+Vergil,16880,original,6.273,6.247,4.298,0.417,99.0,15807.0
+Vergil,16880,optimized,6.242,6.215,4.121,0.003,99.99,188.0

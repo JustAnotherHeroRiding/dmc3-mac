@@ -1,0 +1,27 @@
+run 1750 260:cross,400:cross,600:left,640:cross,900-1700/60:start
+run 120 1:start
+run 220 30:cross,110:cross,190:cross
+run 9700 110:left,150:cross,410:cross,710*100:lx=0,860*100:ly=0,1186*8364:r1,1190-6550/240*44:ly=0,1202-9550/240:triangle,1226-9550/240:triangle,1250-9550/240:triangle,1274-9550/240:triangle,1298-9550/240:triangle,1322-9550/240:triangle,1340-9550/240:square,1350-9550/240:square,1360-9550/240:square,1370-9550/240:square,1390-9550/240:cross,1412-9550/240:cross
+run 350 5:start,100:start,210:cross
+run 330 10:cross,100:cross,220:cross
+poke 1cb2430 4 2 20
+poke 1cb2434 4 2 20
+run 240
+run 300 10:start,110:start
+run 110 10:triangle
+run 480 10:left,55:cross,210:start,320:start
+run 100 5:start,30*65:r1,40-95/12:square
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 155 5:start,55:down,75:down,95:down,125:cross
+poke 1cb2430 4 20 18
+poke 1cb2434 4 20 18
+run 220 5:left,30:cross
+run 60 5:left,28:cross
+run 40
+run 325 155:start,270:start
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+poke 733db2 2 0x190 0x19c
+run 270 195*70:r1,200-265/12:square
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+quit

@@ -1,0 +1,108 @@
+run 1750 260:cross,400:cross,600:left,640:cross,900-1700/60:start
+peek 1cb2430 4
+poke 1cb2430 4 1 18
+poke 1cb2434 4 1 18
+run 390 150:cross,230:cross,310:cross
+peek 733db0 3
+run 160 60:left,100:cross
+peek 1cb2430 4
+peek 733db0 3
+vu on
+poke 733db2 2 0 0x19f
+run 280 190*85:r1,200-270/10:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 0x190 0x19f
+run 270 195*70:r1,200-265/12:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 0x190 0x19c
+run 270 195*70:r1,200-265/12:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 0x190 0x19d
+run 270 195*70:r1,200-265/12:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+run 270 195*70:r1,200-265/12:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 0x190 0x1a0
+run 270 195*70:r1,200-265/12:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 0x190 0x1a1
+run 270 195*70:r1,200-265/12:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 0x190 0x1a2
+run 270 195*70:r1,200-265/12:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+poke 1cb2430 4 18 3
+poke 1cb2434 4 18 3
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+run 270 190*75:r1,195-265/10:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+run 310 140*140:ly=0,150-295/18:triangle
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 2 5
+run 310 140*140:ly=0,150-295/18:triangle
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 2 3
+run 310 140*140:ly=0,150-295/18:triangle
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 150 5:cross,60:cross,100*44:ly=0
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+poke 1cb2430 4 3 13
+poke 1cb2434 4 3 13
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+run 270 190*75:r1,195-265/10:square
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+run 400 5:start,55:down,75:down,95:down,125:cross,160:left,185:cross
+run 60 5:left,28:cross
+peek 733db0 3
+poke 733db2 2 0xe5 0xea
+run 310 140*140:ly=0,150-295/18:triangle
+peek 1cb2430 4
+run 300 0*300:r1,2-90/10:square,88*46:ly=0,112-222/14:triangle,226:cross,240-294/10:square
+quit
