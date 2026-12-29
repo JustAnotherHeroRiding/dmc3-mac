@@ -92,6 +92,7 @@ game: $(TOOL)
 	@test -f data/game/disc.iso || $(TOOL) extract "$(ARCHIVE)" data/game/disc.iso
 	$(TOOL) disc data/game/disc.iso
 	$(TOOL) boot data/game/disc.iso data/game/boot.elf
+	python3 tools/vu_blocks.py data/game/boot.elf data/game/vu_blocks.inc
 	@$(MAKE) --no-print-directory module DIR=data/game RELOC="$(GAME_RELOC)"
 
 # Offscreen Metal renderer: `metal` checks it with self-authored packets, `frame` redraws the fields the last run recorded.
