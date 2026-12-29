@@ -4,7 +4,7 @@ The goal is to show more of the world at the display's usable aspect ratio, with
 
 ## How to read the results
 
-Measurements below use the Apple M4 Pro and a local recording of 90 Mission 1 combat updates in Fast Metal mode. The recording, reference image and generated code stay outside Git. GPU time is average busy time per update. The 95th percentile and maximum describe gaps between GPU completions. They do not measure input latency. The offline replay excludes game simulation and presentation.
+Unless otherwise indicated, measurements use the Apple M4 Pro and a local recording of 90 Mission 1 combat updates in Fast Metal mode. The recording, reference image and generated code stay outside Git. GPU time is average busy time per update. The 95th percentile and maximum describe gaps between GPU completions. They do not measure input latency. The offline replay excludes game simulation and presentation.
 
 ## Experiments
 
@@ -32,12 +32,11 @@ The final frame and GS memory matched the reference. A temporary comparison foun
 
 ## Roadmap
 
-1. Specialize common indexed triangle shaders and verify how they interact with pre-decoding.
-2. Evaluate hardware filtering against exact GS integer interpolation. Preserve palette and alpha behavior.
-3. Measure which original-resolution draws are actually consumed by later passes or game reads. Keep original memory semantics.
-4. Trace the camera and culling together. VU1 program 0x2700 at quadword 0x07c is a candidate, not a confirmed camera. Preserve vertical framing, HUD proportions and movie aspect. Test fixed cameras for missing geometry.
-5. Profile native geometry processing and remaining CPU translation costs after the GPU changes. Replace individual hot operations only with measured wins.
-6. Validate true widescreen in live gameplay, menus, cutscenes and effects-heavy fights. Rendering a recorded 4:3 frame into a wider target measures pixel cost only.
+1. Completed for Mission 1 — decoded texture reuse, indexed shader specialization and a wider camera. Retain integer filtering and the original GS path based on the experiments below.
+2. In progress — preserve HUD proportions and distinguish fixed overlays from projected effects and full-screen compositing.
+3. Next — test interactive preset changes, menus, movies and fixed cameras. Look for late object appearances near the new edges. Capture an effects-heavy boss and compare slow updates against the shop fight.
+4. Use those traces to rank remaining GPU work by time. Revisit original-resolution draws only with evidence that later reads can be served correctly.
+5. Profile native geometry processing and CPU translation costs after the GPU changes. Replace individual hot operations only with measured wins.
 
 ## Indexed shader specialization
 
@@ -70,3 +69,9 @@ Writing a camera value once per field failed because the game replaced it. Adjus
 With stricter matrix matching, the silent offscreen Mission 1 run at 3024 × 1899 averaged 11.33 ms elapsed and 11.31 ms GPU over fields 2091–3520. The last 100 combat updates averaged 12.11 ms elapsed, 12.03 ms GPU and 5.29 ms game CPU. CPU and GPU overlap. Captures show extra scenery on both sides of the shop. These averages do not establish a worst-case frame time.
 
 Still to check are HUD proportions, CPU-side culling at the new edges, effects in other missions, and interactive preset changes. The app and the silent harness use the same camera code. The harness bypasses window presentation.
+
+## Widescreen combat reference
+
+A second silent capture of fields 3521–3620 measured 12.12 ms elapsed and 12.03 ms GPU per update. Replaying those 100 updates at 3024 × 1899 before HUD correction took 12.08 ms GPU on average. Completion intervals were 11.98 ms median, 12.70 ms p95 and 17.74 ms maximum. No interval reached 20 ms. The longest individual command buffer lasted 32.83 ms because buffers can overlap. Throughput alone does not bound latency. Original and high-resolution runs ended with identical GS memory.
+
+The ignored local directory `build/mission1-profile` contains `wide-combat-gs.bin.gz`, the route, profile and replay timings. The capture includes actual widened geometry and can be reused for renderer comparisons.
